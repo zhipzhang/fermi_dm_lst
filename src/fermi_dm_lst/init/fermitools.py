@@ -156,7 +156,14 @@ def run_fermitools_app(
             argv = [app.app]
             record_pairs: list[tuple[str, Any]] = []
             for key in app.pars.keys():
-                actual_val = app.pars[key]
+                try:
+                    actual_val = app.pars[key]
+                except ValueError:
+                    # Match Pil.__call__: skip unpopulated numeric .par defaults
+                    # (e.g. gtbin.par leaves enumbins/tstart empty in CMAP mode).
+                    if key in exec_params:
+                        raise
+                    continue
                 argv.append(f"{key}={actual_val}")
                 recorded_val = params[key] if key == atomic_output_param else actual_val
                 record_pairs.append((key, recorded_val))

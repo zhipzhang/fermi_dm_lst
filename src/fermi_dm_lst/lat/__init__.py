@@ -64,10 +64,12 @@ from fermi_dm_lst.lat.state import (
 from fermi_dm_lst.lat.steps import (
     compute_chi2_var,
     compute_ts_var,
+    decode_fermi_bitmask,
     run_baseline,
     run_extension,
     run_lightcurve,
     run_localize,
+    run_photons,
     run_spectrum,
     run_tsmap,
 )
@@ -99,6 +101,7 @@ __all__ = [
     "compute_aligned_loge_bins",
     "compute_chi2_var",
     "compute_ts_var",
+    "decode_fermi_bitmask",
     "deep_merge",
     "dump_yaml",
     "extract_source_summary",
@@ -120,6 +123,7 @@ __all__ = [
     "run_extension",
     "run_lightcurve",
     "run_localize",
+    "run_photons",
     "run_spectrum",
     "run_tsmap",
     "sanitize_for_json",
