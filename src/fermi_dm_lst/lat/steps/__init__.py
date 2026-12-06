@@ -3,5 +3,6 @@
 from __future__ import annotations
 
 from fermi_dm_lst.lat.steps.baseline import run_baseline
+from fermi_dm_lst.lat.steps.localize import run_localize
 
-__all__ = ["run_baseline"]
+__all__ = ["run_baseline", "run_localize"]
