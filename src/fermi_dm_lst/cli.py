@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 from . import __version__
 from .init.cli import register_init_subcommands
+from .lat.cli import register_lat_subparser
 
 
 def _not_implemented(args: argparse.Namespace) -> int:
@@ -38,14 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     register_init_subcommands(init_parser)
 
-    lat_parser = subparsers.add_parser(
-        "lat",
-        help=(
-            "Stage 2 (planned): fermipy full-mission fit, high-energy relocalization, "
-            "variability, and extension."
-        ),
-    )
-    lat_parser.set_defaults(handler=_not_implemented)
+    register_lat_subparser(subparsers)
 
     mwl_parser = subparsers.add_parser(
         "mwl",

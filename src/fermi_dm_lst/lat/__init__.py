@@ -25,6 +25,14 @@ from fermi_dm_lst.lat.config import (
     validate_evtype_compatible,
     validate_psf_evtypes,
 )
+from fermi_dm_lst.lat.plotting import (
+    generate_target_plots,
+    plot_lightcurves,
+    plot_localization,
+    plot_photons_cmaps,
+    plot_sed,
+    plot_tsmaps,
+)
 from fermi_dm_lst.lat.preflight import (
     PreflightReport,
     ResolvedDiffusePaths,
@@ -109,6 +117,7 @@ __all__ = [
     "fit_roi",
     "fit_succeeded",
     "free_if_present",
+    "generate_target_plots",
     "get_roi_source",
     "irfs_for_evclass",
     "is_finite_number",
@@ -116,6 +125,11 @@ __all__ = [
     "lat_target_dir_for",
     "load_lat_config",
     "load_target_state",
+    "plot_lightcurves",
+    "plot_localization",
+    "plot_photons_cmaps",
+    "plot_sed",
+    "plot_tsmaps",
     "read_target_state",
     "resolve_diffuse_paths",
     "resolve_source_name",
