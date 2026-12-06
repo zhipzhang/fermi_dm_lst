@@ -61,6 +61,7 @@ from fermi_dm_lst.lat.state import (
     step_dir_for,
     target_state_path_for,
 )
+from fermi_dm_lst.lat.steps import run_baseline
 
 __all__ = [
     "CONVERSION_MASK",
@@ -104,6 +105,7 @@ __all__ = [
     "read_target_state",
     "resolve_diffuse_paths",
     "resolve_source_name",
+    "run_baseline",
     "sanitize_for_json",
     "save_target_state",
     "source_field",
