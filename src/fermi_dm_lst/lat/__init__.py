@@ -1,7 +1,61 @@
-"""Stage 2 (planned): Fermi-LAT likelihood analysis and high-energy diagnostics.
-
-Intended to run in the ``fermi`` conda environment (``fermipy`` / ``fermitools``) and export
-standard JSON/FITS products decoupled from downstream ``gammapy`` simulations.
-"""
+"""Stage 2 (``fermi_dm_lst.lat``): Fermi-LAT likelihood analysis and diagnostics."""
 
 from __future__ import annotations
+
+from fermi_dm_lst.lat.config import (
+    CONVERSION_MASK,
+    EDISP_MASK,
+    EVCLASS_TO_IRFS,
+    PSF_MASK,
+    VALID_PSF_EVTYPES,
+    LatBaselineConfig,
+    LatCommonConfig,
+    LatExtensionConfig,
+    LatLightcurveConfig,
+    LatLocalizeConfig,
+    LatPhotonsConfig,
+    LatSpectrumConfig,
+    LatTsmapConfig,
+    LatWorkflowConfig,
+    apply_lat_cli_overrides,
+    fermipy_energy_edges,
+    irfs_for_evclass,
+    load_lat_config,
+    resolve_source_name,
+    validate_evtype_compatible,
+    validate_psf_evtypes,
+)
+from fermi_dm_lst.lat.render import (
+    build_fermipy_config,
+    deep_merge,
+    dump_yaml,
+    write_fermipy_config,
+)
+
+__all__ = [
+    "CONVERSION_MASK",
+    "EDISP_MASK",
+    "EVCLASS_TO_IRFS",
+    "PSF_MASK",
+    "VALID_PSF_EVTYPES",
+    "LatBaselineConfig",
+    "LatCommonConfig",
+    "LatExtensionConfig",
+    "LatLightcurveConfig",
+    "LatLocalizeConfig",
+    "LatPhotonsConfig",
+    "LatSpectrumConfig",
+    "LatTsmapConfig",
+    "LatWorkflowConfig",
+    "apply_lat_cli_overrides",
+    "build_fermipy_config",
+    "deep_merge",
+    "dump_yaml",
+    "fermipy_energy_edges",
+    "irfs_for_evclass",
+    "load_lat_config",
+    "resolve_source_name",
+    "validate_evtype_compatible",
+    "validate_psf_evtypes",
+    "write_fermipy_config",
+]
