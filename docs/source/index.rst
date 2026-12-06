@@ -10,6 +10,8 @@ A *Fermi*-LAT dark matter (DM) subhalo candidate reanalysis and **LST-1 / 4-LST 
    overview
    architecture
    configuration
+   stage1_init
+   stage2_lat
    api/index
 
 Indices and tables

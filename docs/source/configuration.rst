@@ -1,24 +1,18 @@
 Configuration
 =============
 
-The pipeline uses a single merged TOML configuration file (``configs/config.toml``, with ``configs/config.example.toml`` provided as a reference template) to define local data paths, observation time bounds, global *Fermi*-LAT selection cuts, chunking granularity, runtime concurrency, and target definitions:
+``fermi_dm_lst`` separates project configuration into two paired TOML files under ``configs/`` so Stage 1 data preparation and Stage 2 likelihood analysis evolve cleanly without duplicating target definitions or path metadata:
 
-- ``[paths]``: Local ``weekly/`` photon directory and glob pattern (``weekly_glob``), merged spacecraft FT2 file (``spacecraft_file``), root output directory (``output_dir``), and whether to stage a copy of the spacecraft file into ``<output_dir>/init/`` (``copy_spacecraft``).
-- ``[time]``: Start and end times (``"auto"``, numeric Fermi MET seconds, or ISO-8601 UTC strings, with MET seconds used as the canonical computational timestamp) and livetime cube chunk width in days (``chunk_days = 182.625``).
-- ``[fermi]``: Response functions (``irfs = "P8R3_SOURCE_V3"``), ``evclass``, ``evtype``, energy range, zenith angle cut (``zmax_deg``), global GTI expression (``gtmktime_filter``), and ``roicut = false`` (strictly enforced for shared all-sky livetime cubes).
-- ``[extract]`` and ``[ltcube]``: Square ROI width, cone margin, intermediate file retention flags, and ``gtltcube`` binning parameters (``dcostheta``, ``binsz_deg``, ``phibins``).
-- ``[runtime]``: Worker process count (``n_workers``), Fermitools verbosity (``chatter``), and force-rebuild toggle (``overwrite`` / ``--force``).
-- ``[[targets]]``: Research target definitions and optional per-target overrides (``roi_width_deg``, ``rad_deg``, ``emin_mev``, ``emax_mev``).
+1. **Stage 1 configuration (``configs/config.toml``, templated by ``configs/config.example.toml``)**:
+   Defines local weekly FT1 and FT2 paths (``[paths]``), canonical Fermi MET time bounds and semi-annual chunking (``[time]``), shared Pass 8 cuts and ``roicut = false`` (``[fermi]``), cone extraction geometry (``[extract]``), all-sky livetime cube binning (``[ltcube]``), concurrency settings (``[runtime]``), and all research targets (``[[targets]]``).
+   See :doc:`stage1_init` for the full parameter reference, caching rules, and embedded ``configs/config.toml``.
 
-Stage 1 Incremental Caching & Concurrency Guarantees
-----------------------------------------------------
+2. **Stage 2 configuration (``configs/lat.toml``, templated by ``configs/lat.example.toml``)**:
+   Links to Stage 1 via ``[project].base_config = "config.toml"``, configures shared ``fermipy`` defaults (``[lat]``), and defines step-specific controls for ``[lat.baseline]``, ``[lat.localize]``, ``[lat.extension]``, ``[lat.spectrum]``, ``[lat.tsmap]``, ``[lat.lightcurve]``, and ``[lat.photons]``.
+   See :doc:`stage2_lat` for the full parameter reference, cross-stage validation invariants, and embedded ``configs/lat.toml``.
 
-- **Extraction cache (``extract_manifest.json``)**: Records effective extraction parameters (excluding downstream-only ``irfs``), time range, spacecraft fingerprint, and ordered weekly file digest. Any parameter or input content change within the same time window automatically invalidates and re-runs extraction.
-- **Global ``ltcube`` cache & forward extension (``ltcube_manifest.json``)**: Validates that the chosen GTI source extraction matches the current time window, ``gtmktime_filter``, ``roicut=false``, and spacecraft fingerprint before planning chunks. Replacing the spacecraft file, GTI file, or ``--gti-target`` within an unchanged time window invalidates all chunks and ``ltcube_full.fits``. When ``tmax`` extends forward with new weekly files (same ``tstart``, spacecraft source, and ``--gti-target``), completed full-window historical chunks (``is_full_window=true``) are safely reused while only the trailing partial chunk, new chunks, and merged ``ltcube_full.fits`` are rebuilt (retaining ``init/ltcube/chunk_list.txt``).
-- **Exclusive process locking**: Each target extraction directory (``.extract.lock``) and ``init/ltcube/.ltcube.lock`` acquire a non-blocking POSIX ``flock`` lock so concurrent CLI invocations fail fast without corrupting manifests.
+Configuration Precedence & CLI Overrides
+----------------------------------------
 
-``config.toml``
----------------
-
-.. literalinclude:: ../../configs/config.toml
-   :language: toml
+- **Stage 1 (``fermi-dm-lst init``)**: Values in ``configs/config.toml`` are overridden at runtime by CLI flags (``--scfile``, ``--copy-sc`` / ``--no-copy-sc``, ``-j`` / ``--workers``, ``--force``, ``--output-dir``) via :func:`~fermi_dm_lst.config.apply_cli_overrides`. Per-target overrides in ``[[targets]]`` (``roi_width_deg``, ``rad_deg``, ``emin_mev``, ``emax_mev``) supersede global ``[extract]`` / ``[fermi]`` defaults for that target.
+- **Stage 2 (``fermi_dm_lst.lat``)**: :func:`~fermi_dm_lst.lat.config.load_lat_config` loads ``[project].base_config`` first, parses ``lat.toml``, applies optional overrides via :func:`~fermi_dm_lst.lat.config.apply_lat_cli_overrides`, and enforces Pass 8 ``evclass`` / ``evtype`` compatibility, energy-grid alignment, and ROI cone containment before any ``GTAnalysis`` run begins.
