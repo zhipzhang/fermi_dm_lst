@@ -1,0 +1,47 @@
+# Python / build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+
+# Sphinx build output
+docs/build/
+
+# Local pipeline configuration & large scientific data outputs
+configs/config.toml
+data/
+outputs/
+work/
+scratch/
+*.fits
+*.fits.gz
+*.fit
+*.ft1
+*.ft2
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.pkl
+*.pickle
+*.log
+
+# Jupyter / editors / macOS
+.ipynb_checkpoints/
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo

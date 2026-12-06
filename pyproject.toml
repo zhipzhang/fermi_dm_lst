@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fermi-dm-lst"
+version = "0.1.0.dev0"
+description = "Fermi-LAT dark matter subhalo search and LST/CTAO observation simulation toolkit"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+docs = [
+    "sphinx>=7.0",
+    "furo",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "astropy>=6.0",
+    "numpy>=1.26",
+]
+
+[project.scripts]
+fermi-dm-lst = "fermi_dm_lst.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
