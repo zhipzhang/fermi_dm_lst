@@ -5,5 +5,6 @@ from __future__ import annotations
 from fermi_dm_lst.lat.steps.baseline import run_baseline
 from fermi_dm_lst.lat.steps.extension import run_extension
 from fermi_dm_lst.lat.steps.localize import run_localize
+from fermi_dm_lst.lat.steps.spectrum import run_spectrum
 
-__all__ = ["run_baseline", "run_extension", "run_localize"]
+__all__ = ["run_baseline", "run_extension", "run_localize", "run_spectrum"]
