@@ -62,8 +62,11 @@ from fermi_dm_lst.lat.state import (
     target_state_path_for,
 )
 from fermi_dm_lst.lat.steps import (
+    compute_chi2_var,
+    compute_ts_var,
     run_baseline,
     run_extension,
+    run_lightcurve,
     run_localize,
     run_spectrum,
     run_tsmap,
@@ -94,6 +97,8 @@ __all__ = [
     "build_fermipy_config",
     "check_lat_environment",
     "compute_aligned_loge_bins",
+    "compute_chi2_var",
+    "compute_ts_var",
     "deep_merge",
     "dump_yaml",
     "extract_source_summary",
@@ -113,6 +118,7 @@ __all__ = [
     "resolve_source_name",
     "run_baseline",
     "run_extension",
+    "run_lightcurve",
     "run_localize",
     "run_spectrum",
     "run_tsmap",
