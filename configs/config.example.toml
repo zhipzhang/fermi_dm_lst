@@ -1,5 +1,5 @@
-# Copy this file to `configs/config.toml` and fill in your local data paths.
-# `configs/config.toml` is gitignored so machine-specific paths stay local.
+# Reference configuration template for fermi-dm-lst.
+# Edit `configs/config.toml` (or copy this template) with your local/server data paths.
 
 [paths]
 # Directory containing weekly Fermi-LAT Pass 8 photon files

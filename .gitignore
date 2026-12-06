@@ -19,8 +19,7 @@ venv/
 # Sphinx build output
 docs/build/
 
-# Local pipeline configuration & large scientific data outputs
-configs/config.toml
+# Large scientific data outputs
 data/
 outputs/
 work/
