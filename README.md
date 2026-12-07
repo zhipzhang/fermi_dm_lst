@@ -15,14 +15,16 @@ fermi_dm_lst/
 ├── .github/workflows/
 │   └── docs.yml                # Sphinx build & GitHub Pages deployment
 ├── configs/
-│   ├── config.toml             # Active merged configuration (paths, Stage 1 params, 5 targets)
-│   └── config.example.toml     # Reference configuration template
+│   ├── config.toml             # Active Stage 1 configuration (paths, Stage 1 params, 5 targets)
+│   ├── config.example.toml     # Stage 1 reference configuration template
+│   ├── lat.toml                # Active Stage 2 LAT likelihood & diagnostic configuration
+│   └── lat.example.toml        # Stage 2 reference configuration template
 ├── docs/                       # Sphinx documentation source and Makefile
 ├── src/fermi_dm_lst/
 │   ├── config.py               # Validated TOML config loader, MET/UTC helpers, CLI overrides
 │   ├── cli.py                  # Top-level CLI entry point (`fermi-dm-lst`)
 │   ├── init/                   # Stage 1: weekly scanning, per-target extract, global ltcube
-│   ├── lat/                    # Stage 2 (planned): fermipy fit, relocalization, variability, extension
+│   ├── lat/                    # Stage 2: fermipy likelihood, relocalization, extension, SED, TS maps, light curves, photons & plots
 │   ├── mwl/                    # Stage 3 (planned): multi-wavelength cross-matching & sky overlays
 │   └── lst/                    # Stage 4 (planned): gammapy LST-1 / 4-LST simulations
 └── tests/                      # Unit and regression tests
@@ -46,6 +48,15 @@ fermi-dm-lst init stage-inputs -c configs/config.toml
 fermi-dm-lst init extract -c configs/config.toml
 fermi-dm-lst init ltcube -c configs/config.toml
 fermi-dm-lst init all -c configs/config.toml -j 4
+```
+
+Common Stage 2 (`lat`) commands (after Stage 1 completes, edit `configs/lat.toml` if needed):
+
+```bash
+fermi-dm-lst lat check -c configs/lat.toml
+fermi-dm-lst lat render -c configs/lat.toml --step baseline
+fermi-dm-lst lat all -c configs/lat.toml -j 4
+fermi-dm-lst lat plot -c configs/lat.toml
 ```
 
 Run tests and build the Sphinx documentation locally:

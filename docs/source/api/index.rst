@@ -45,6 +45,66 @@ API Reference
    :members:
    :undoc-members:
 
+.. automodule:: fermi_dm_lst.lat.config
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.preflight
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.render
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.runtime
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.state
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.steps
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.steps.baseline
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.steps.localize
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.steps.extension
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.steps.spectrum
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.steps.tsmap
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.steps.lightcurve
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.steps.photons
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.plotting
+   :members:
+   :undoc-members:
+
+.. automodule:: fermi_dm_lst.lat.cli
+   :members:
+   :undoc-members:
+
 .. automodule:: fermi_dm_lst.mwl
    :members:
    :undoc-members:

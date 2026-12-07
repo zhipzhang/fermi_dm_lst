@@ -1,0 +1,179 @@
+# Stage 2 (fermi_dm_lst.lat) Fermi-LAT likelihood analysis configuration.
+# Paired with the Stage 1 project configuration via [project].base_config.
+
+[project]
+# Path to the Stage 1 configuration (relative to this file or absolute)
+base_config = "config.toml"
+
+[lat]
+# Reference catalog used for ROI modeling ("FL16Y" or "4FGL")
+catalog = "FL16Y"
+
+# Galactic and isotropic diffuse templates ("auto" resolves from FERMI_DIR / Fermitools)
+galdiff = "auto"
+isodiff_dir = "auto"
+
+# Energy dispersion settings for fermipy gtlike
+edisp = true
+edisp_bins = -1
+edisp_disable = ["isodiff"]
+
+# Square ROI width in degrees ("inherit" uses Stage 1 target/extract roi_width_deg)
+roi_width_deg = "inherit"
+pixel_size_deg = 0.1
+energy_bins_per_decade = 8
+
+# Likelihood optimizer settings
+optimizer = "MINUIT"
+min_fit_quality = 2
+
+# Workflow execution controls
+n_workers = 4
+overwrite = false
+make_plots = true
+# Share Fermitools data cubes across compatible steps (roi_fullband/ for 01/04/05, roi_psf_gt1gev/ for 02/03)
+reuse_workspaces = true
+# Skip redundant per-step gtmktime when Stage 1 ev_gti.fits already applies the exact GTI filter
+skip_gtmktime = false
+
+[lat.baseline]
+# Full-band ROI baseline fit and new background source search
+energy_min_mev = 100.0
+energy_max_mev = 1000000.0
+evclass = 128
+evtype = 3
+
+free_norm_radius_deg = 5.0
+free_norm_min_ts = 9.0
+free_shape_radius_deg = 5.0
+free_shape_min_ts = 25.0
+
+free_galdiff_norm = true
+free_galdiff_index = false
+free_isodiff_norm = true
+
+find_new_sources = true
+new_source_sqrt_ts_threshold = 5.0
+new_source_min_separation_deg = 0.5
+exclude_target_radius_deg = 0.5
+
+[lat.localize]
+# Joint PSF-type target localization and high-energy position check
+evclass = 128
+psf_evtypes = [4, 8, 16, 32]
+
+primary_energy_min_mev = 1000.0
+primary_energy_max_mev = 1000000.0
+primary_pixel_size_deg = 0.05
+
+compare_high_energy = true
+high_energy_min_mev = 10000.0
+high_energy_max_mev = 1000000.0
+high_energy_pixel_size_deg = 0.025
+
+search_radius_deg = 0.5
+grid_steps = 7
+free_neighbor_radius_deg = 3.0
+free_neighbor_min_ts = 9.0
+free_background = false
+
+[lat.extension]
+# Joint PSF-type spatial extension tests
+evclass = 128
+psf_evtypes = [4, 8, 16, 32]
+energy_min_mev = 1000.0
+energy_max_mev = 1000000.0
+pixel_size_deg = 0.05
+
+free_neighbor_radius_deg = 3.0
+free_neighbor_min_ts = 9.0
+
+spatial_models = ["RadialGaussian", "RadialDisk"]
+width_min_deg = 0.01
+width_max_deg = 1.0
+width_nsteps = 21
+fit_position = false
+free_background = false
+ts_ext_threshold = 16.0
+run_full_band_check = false
+# Optional external ROI reuse (defaults to roi_psf_gt1gev/roi_localized when reuse_workspaces = true)
+# input_roi_dir = "/path/to/roi_psf_gt1gev"
+input_roi_name = "roi_localized"
+
+[lat.spectrum]
+# Broadband spectral fit, curvature test, and SED extraction
+energy_min_mev = 100.0
+energy_max_mev = 1000000.0
+evclass = 128
+evtype = 3
+
+free_norm_radius_deg = 5.0
+free_norm_min_ts = 9.0
+free_shape_radius_deg = 5.0
+free_shape_min_ts = 25.0
+
+run_curvature_test = true
+curvature_index2 = 0.6667
+curvature_free_index2 = false
+
+sed_bins_per_decade = 2
+sed_bin_index = 2.0
+sed_use_local_index = true
+sed_ul_ts_threshold = 4.0
+# Optional external ROI reuse (defaults to roi_fullband/roi_baseline when reuse_workspaces = true)
+# input_roi_dir = "/path/to/roi_fullband"
+input_roi_name = "roi_baseline"
+
+[lat.tsmap]
+# Residual and target TS maps across fixed test spectral indices
+energy_min_mev = 100.0
+energy_max_mev = 1000000.0
+evclass = 128
+evtype = 3
+
+residual_index = 2.0
+target_indices = [1.6, 1.8, 2.0, 2.2, 2.4]
+max_kernel_radius_deg = 3.0
+# Optional external ROI reuse (defaults to roi_fullband/roi_final when reuse_workspaces = true)
+# input_roi_dir = "/path/to/roi_fullband"
+input_roi_name = "roi_final"
+# input_roi_xml = "/path/to/roi_final_00.xml"
+
+[lat.lightcurve]
+# Semi-annual light curves matched to Stage 1 ltcube chunks
+energy_min_mev_list = [100.0, 1000.0, 10000.0]
+energy_max_mev = 1000000.0
+evclass = 128
+evtype = 3
+
+pixel_size_deg = 0.1
+energy_bins_per_decade = 8
+free_neighbor_radius_deg = 3.0
+free_neighbor_min_ts = 25.0
+# Keep diffuse backgrounds frozen at their loaded Step 04 roi_final values (set true to refit per bin)
+free_galdiff_norm = false
+free_isodiff_norm = false
+
+ul_ts_threshold = 9.0
+ul_confidence = 0.95
+systematic_error = 0.02
+# Prune bulky per-chunk FITS cubes/srcmaps once chunk_result.json succeeds (keep with --keep-chunks)
+cleanup_chunks = true
+# Optional external authoritative ROI XML override (defaults to Step 04 roi_final_00.xml)
+# input_roi_xml = "/path/to/roi_final_00.xml"
+
+[lat.photons]
+# High-energy photon association probabilities and zoomed counts maps
+srcprob_energy_min_mev = 1000.0
+srcprob_energy_max_mev = 1000000.0
+srcprob_radius_deg = 3.0
+
+table_energy_min_mev = 10000.0
+table_max_angsep_deg = 1.0
+table_min_prob = 0.0
+
+cmap_energy_min_mev_list = [10000.0, 30000.0, 100000.0]
+cmap_width_deg = 2.0
+cmap_pixel_size_deg = 0.05
+# Optional external authoritative ROI XML override (defaults to Step 04 roi_final_00.xml)
+# input_roi_xml = "/path/to/roi_final_00.xml"
