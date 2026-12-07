@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,12 @@ from fermi_dm_lst.init.manifests import (
     utc_now_iso,
 )
 from fermi_dm_lst.lat.runtime import is_finite_number, sanitize_for_json
-from fermi_dm_lst.lat.state import TargetState, save_target_state
+from fermi_dm_lst.lat.state import (
+    TargetState,
+    fullband_workspace_dir_for,
+    save_target_state,
+    step_dir_for,
+)
 
 
 @dataclass(frozen=True)
@@ -122,6 +129,131 @@ def resolve_written_file(directory: Path, stem: str, suffix: str) -> Path:
 def resolve_written_xml(directory: Path, stem: str) -> Path:
     """Resolve ``<stem>.xml`` or component-suffixed ``<stem>_00.xml`` written by ``fermipy``."""
     return resolve_written_file(directory, stem, ".xml")
+
+
+_COMPONENT_XML_SUFFIX_RE = re.compile(r"_[0-9]{2}$")
+
+
+def xml_stem_for_load_xml(xml_path: str | Path) -> str:
+    """Return the path prefix expected by ``GTAnalysis.load_xml()`` (strips ``_00.xml``/``.xml``).
+
+    ``fermipy.GTBinnedAnalysis.get_model_path`` unconditionally appends ``file_suffix`` (e.g.
+    ``_00``) and ``.xml`` to the supplied argument; passing ``roi_final_00.xml`` directly would
+    otherwise resolve to ``roi_final_00_00.xml``.
+    """
+    path = Path(xml_path)
+    stem = path.stem if path.suffix.lower() == ".xml" else path.name
+    stem = _COMPONENT_XML_SUFFIX_RE.sub("", stem)
+    return str(path.parent / stem)
+
+
+def resolve_roi_load_path(workspace_dir: Path, roi_name: str) -> Path | None:
+    """Locate a saved ``fermipy`` ``write_roi`` artifact (``.npy`` preferred, else ``.fits``)."""
+    candidate = Path(roi_name)
+    if candidate.is_absolute() and candidate.is_file():
+        return candidate
+    cleaned = roi_name
+    for ext in (".npy", ".fits", ".xml"):
+        if cleaned.lower().endswith(ext):
+            cleaned = cleaned[: -len(ext)]
+            break
+    for ext in (".npy", ".fits"):
+        resolved = workspace_dir / f"{cleaned}{ext}"
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+def workspace_matches_selection(
+    recorded: Mapping[str, Any] | None,
+    *,
+    evclass: int,
+    energy_min_mev: float,
+    energy_max_mev: float,
+    pixel_size_deg: float,
+    evtype: int | None = None,
+    psf_evtypes: Sequence[int] | None = None,
+) -> bool:
+    """Return True when a recorded shared workspace matches the requested data-cube selection."""
+    if not isinstance(recorded, Mapping):
+        return False
+    raw_dir = recorded.get("dir")
+    if not isinstance(raw_dir, str) or not Path(raw_dir).is_dir():
+        return False
+    config_yaml = Path(raw_dir) / "config.yaml"
+    if not config_yaml.is_file():
+        return False
+    try:
+        if int(recorded.get("evclass")) != int(evclass):
+            return False
+        if not math.isclose(
+            float(recorded.get("energy_min_mev")), float(energy_min_mev), rel_tol=0.0, abs_tol=1e-6
+        ):
+            return False
+        if not math.isclose(
+            float(recorded.get("energy_max_mev")), float(energy_max_mev), rel_tol=0.0, abs_tol=1e-6
+        ):
+            return False
+        if not math.isclose(
+            float(recorded.get("pixel_size_deg")), float(pixel_size_deg), rel_tol=0.0, abs_tol=1e-6
+        ):
+            return False
+        if psf_evtypes is not None:
+            rec_psf = recorded.get("psf_evtypes")
+            if not isinstance(rec_psf, Sequence) or [int(x) for x in rec_psf] != [
+                int(x) for x in psf_evtypes
+            ]:
+                return False
+        elif evtype is not None:
+            if int(recorded.get("evtype")) != int(evtype):
+                return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def resolve_authoritative_roi_xml(
+    output_dir: Path,
+    target_id: str,
+    state: TargetState,
+    *,
+    explicit_roi_xml: str | Path | None = None,
+    require_exists: bool = True,
+) -> Path | None:
+    """Resolve the authoritative Step 04 ``roi_final`` XML (explicit override > state > disk)."""
+    if explicit_roi_xml is not None:
+        explicit_path = Path(explicit_roi_xml).expanduser().resolve()
+        if not explicit_path.is_file():
+            raise FileNotFoundError(f"Explicitly provided input ROI XML does not exist: {explicit_path}")
+        return explicit_path
+
+    candidates: list[Path] = []
+    for raw in (
+        state.spectrum.get("roi_final_xml") if isinstance(state.spectrum, Mapping) else None,
+        (
+            state.workspaces.get("fullband", {}).get("roi_final_xml")
+            if isinstance(state.workspaces, Mapping)
+            and isinstance(state.workspaces.get("fullband"), Mapping)
+            else None
+        ),
+    ):
+        if isinstance(raw, str) and raw.strip():
+            candidates.append(Path(raw.strip()))
+
+    candidates.append(resolve_written_xml(fullband_workspace_dir_for(output_dir, target_id), "roi_final"))
+    candidates.append(resolve_written_xml(step_dir_for(output_dir, target_id, "04_spectrum"), "roi_final"))
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+
+    if require_exists:
+        expected = fullband_workspace_dir_for(output_dir, target_id) / "roi_final_00.xml"
+        raise FileNotFoundError(
+            f"Step 04 (04_spectrum) roi_final XML not found for {target_id!r}; "
+            f"run 04_spectrum first or pass --roi-xml explicitly (expected {expected})."
+        )
+    return None
 
 
 def record_step_failure(

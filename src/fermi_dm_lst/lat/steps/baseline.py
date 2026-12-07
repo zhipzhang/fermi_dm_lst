@@ -25,6 +25,7 @@ from fermi_dm_lst.lat.runtime import (
     source_field,
 )
 from fermi_dm_lst.lat.state import (
+    fullband_workspace_dir_for,
     is_step_completed,
     lat_target_dir_for,
     load_target_state,
@@ -111,15 +112,20 @@ def run_baseline(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
 
     target_dir = lat_target_dir_for(output_dir, target.id)
     step_dir = step_dir_for(output_dir, target.id, STEP_NAME)
+    workspace_dir = (
+        fullband_workspace_dir_for(output_dir, target.id)
+        if common.reuse_workspaces
+        else step_dir
+    )
     result_path = step_dir / "baseline.json"
     new_sources_path = step_dir / "new_sources.json"
-    yaml_path = step_dir / "config.yaml"
+    yaml_path = workspace_dir / "config.yaml"
 
     with exclusive_lock(target_dir / ".lat.lock"):
         required_files = (
             new_sources_path,
-            resolve_written_file(step_dir, "roi_baseline", ".fits"),
-            resolve_written_xml(step_dir, "roi_baseline"),
+            resolve_written_file(workspace_dir, "roi_baseline", ".fits"),
+            resolve_written_xml(workspace_dir, "roi_baseline"),
         )
         cached = is_step_completed(
             result_path, overwrite=common.overwrite, required_files=required_files
@@ -131,6 +137,7 @@ def run_baseline(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
         state = load_target_state(output_dir, target, source_name)
         try:
             step_dir.mkdir(parents=True, exist_ok=True)
+            workspace_dir.mkdir(parents=True, exist_ok=True)
             stage1 = load_stage1_inputs(output_dir, target)
             diffuse = resolve_diffuse_paths(common, baseline.evclass)
 
@@ -139,7 +146,7 @@ def run_baseline(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                 evfile=stage1.evfile,
                 scfile=stage1.scfile,
                 ltcube=stage1.ltcube,
-                output_dir=step_dir,
+                output_dir=workspace_dir,
                 ra_deg=target.ra_deg,
                 dec_deg=target.dec_deg,
                 tmin=stage1.tmin_met,
@@ -219,7 +226,6 @@ def run_baseline(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                         sqrt_ts_threshold=baseline.new_source_sqrt_ts_threshold,
                         min_separation=baseline.new_source_min_separation_deg,
                         max_iter=baseline.new_source_max_iter,
-                        make_plots=False,
                     )
                     candidate_names = [
                         name for name in _roi_source_names(gta) if name not in existing_names
@@ -264,7 +270,7 @@ def run_baseline(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                         ):
                             gta.free_source(candidate_name, free=True)
                         else:
-                            gta.free_source(candidate_name, free=True, pars=["norm"])
+                            gta.free_source(candidate_name, free=True, pars="norm")
                         roi_changed = True
 
                     if roi_changed:
@@ -285,8 +291,9 @@ def run_baseline(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                 gta.write_roi("roi_baseline", make_plots=False)
                 source_summary = extract_source_summary(gta, source_name)
 
-            roi_fits_path = resolve_written_file(step_dir, "roi_baseline", ".fits")
-            roi_xml_path = resolve_written_xml(step_dir, "roi_baseline")
+            roi_fits_path = resolve_written_file(workspace_dir, "roi_baseline", ".fits")
+            roi_npy_path = resolve_written_file(workspace_dir, "roi_baseline", ".npy")
+            roi_xml_path = resolve_written_xml(workspace_dir, "roi_baseline")
             for label, artifact_path in (
                 ("roi_baseline FITS", roi_fits_path),
                 ("roi_baseline XML", roi_xml_path),
@@ -318,8 +325,10 @@ def run_baseline(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                     "status": "completed",
                     "updated_at": utc_now_iso(),
                     "elapsed_sec": round(time.monotonic() - started_at, 3),
+                    "workspace_dir": str(workspace_dir),
                     "config_yaml": str(yaml_path),
                     "roi_fits": str(roi_fits_path),
+                    "roi_npy": str(roi_npy_path) if roi_npy_path.is_file() else None,
                     "roi_xml": str(roi_xml_path),
                     "new_sources_json": str(new_sources_path),
                     "fit_result": fit_result,
@@ -331,6 +340,20 @@ def run_baseline(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
             atomic_write_json(result_path, result)
 
             state.added_sources = copy.deepcopy(retained_sources)
+            state.workspaces["fullband"] = sanitize_for_json(
+                {
+                    "dir": str(workspace_dir),
+                    "config_yaml": str(yaml_path),
+                    "evclass": int(baseline.evclass),
+                    "evtype": int(baseline.evtype),
+                    "energy_min_mev": float(baseline.energy_min_mev),
+                    "energy_max_mev": float(baseline.energy_max_mev),
+                    "pixel_size_deg": float(common.pixel_size_deg),
+                    "roi_baseline_fits": str(roi_fits_path),
+                    "roi_baseline_npy": str(roi_npy_path) if roi_npy_path.is_file() else None,
+                    "roi_baseline_xml": str(roi_xml_path),
+                }
+            )
             state.record_step(STEP_NAME, "completed")
             save_target_state(output_dir, state)
             return result

@@ -35,8 +35,10 @@ from fermi_dm_lst.lat.state import (
 from fermi_dm_lst.lat.steps._common import (
     load_stage1_inputs,
     record_step_failure,
+    resolve_roi_load_path,
     resolve_written_file,
     resolve_written_xml,
+    workspace_matches_selection,
 )
 
 STEP_NAME = "04_spectrum"
@@ -234,14 +236,11 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
     target_dir = lat_target_dir_for(output_dir, target.id)
     step_dir = step_dir_for(output_dir, target.id, STEP_NAME)
     result_path = step_dir / "spectrum.json"
-    yaml_path = step_dir / "config.yaml"
     sed_json_path = step_dir / "sed.json"
     model_comparison_path = step_dir / "model_comparison.json"
 
     with exclusive_lock(target_dir / ".lat.lock"):
-        cached = is_step_completed(
-            result_path, overwrite=common.overwrite, required_files=(yaml_path,)
-        )
+        cached = is_step_completed(result_path, overwrite=common.overwrite)
         if cached is not None and _advertised_outputs_exist(
             cached, require_curvature=spectrum.run_curvature_test
         ):
@@ -257,28 +256,61 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
             active_ra_deg, active_dec_deg = state.active_position(include_extension=True)
             active_morphology = state.active_morphology()
 
-            fermipy_config = build_fermipy_config(
-                common=common,
-                evfile=stage1.evfile,
-                scfile=stage1.scfile,
-                ltcube=stage1.ltcube,
-                output_dir=step_dir,
-                ra_deg=active_ra_deg,
-                dec_deg=active_dec_deg,
-                tmin=stage1.tmin_met,
-                tmax=stage1.tmax_met,
-                energy_min_mev=spectrum.energy_min_mev,
-                energy_max_mev=spectrum.energy_max_mev,
-                zmax_deg=config.base.fermi.zmax_deg,
-                gtmktime_filter=config.base.fermi.gtmktime_filter,
-                roi_width_deg=config.resolve_roi_width_deg(target),
-                evclass=spectrum.evclass,
-                galdiff_path=diffuse.galdiff,
-                isodiff_path=diffuse.isodiff,
-                evtype=spectrum.evtype,
-                added_sources=state.added_sources,
-            )
-            write_fermipy_config(fermipy_config, yaml_path)
+            reuse_roi_path: Path | None = None
+            workspace_dir = step_dir
+            if spectrum.input_roi_dir is not None:
+                explicit_ws = Path(spectrum.input_roi_dir).expanduser().resolve()
+                explicit_yaml = explicit_ws / "config.yaml"
+                if not explicit_yaml.is_file():
+                    raise FileNotFoundError(
+                        f"Explicit spectrum input_roi_dir is missing config.yaml: {explicit_yaml}"
+                    )
+                reuse_roi_path = resolve_roi_load_path(explicit_ws, spectrum.input_roi_name)
+                if reuse_roi_path is None:
+                    raise FileNotFoundError(
+                        f"Saved ROI {spectrum.input_roi_name!r} not found in {explicit_ws}."
+                    )
+                workspace_dir = explicit_ws
+            elif common.reuse_workspaces:
+                recorded_fb = state.workspaces.get("fullband")
+                if workspace_matches_selection(
+                    recorded_fb,
+                    evclass=spectrum.evclass,
+                    evtype=spectrum.evtype,
+                    energy_min_mev=spectrum.energy_min_mev,
+                    energy_max_mev=spectrum.energy_max_mev,
+                    pixel_size_deg=common.pixel_size_deg,
+                ):
+                    candidate_ws = Path(str(recorded_fb["dir"]))
+                    candidate_roi = resolve_roi_load_path(candidate_ws, spectrum.input_roi_name)
+                    if candidate_roi is not None:
+                        workspace_dir = candidate_ws
+                        reuse_roi_path = candidate_roi
+
+            yaml_path = workspace_dir / "config.yaml"
+            if reuse_roi_path is None:
+                fermipy_config = build_fermipy_config(
+                    common=common,
+                    evfile=stage1.evfile,
+                    scfile=stage1.scfile,
+                    ltcube=stage1.ltcube,
+                    output_dir=workspace_dir,
+                    ra_deg=active_ra_deg,
+                    dec_deg=active_dec_deg,
+                    tmin=stage1.tmin_met,
+                    tmax=stage1.tmax_met,
+                    energy_min_mev=spectrum.energy_min_mev,
+                    energy_max_mev=spectrum.energy_max_mev,
+                    zmax_deg=config.base.fermi.zmax_deg,
+                    gtmktime_filter=config.base.fermi.gtmktime_filter,
+                    roi_width_deg=config.resolve_roi_width_deg(target),
+                    evclass=spectrum.evclass,
+                    galdiff_path=diffuse.galdiff,
+                    isodiff_path=diffuse.isodiff,
+                    evtype=spectrum.evtype,
+                    added_sources=state.added_sources,
+                )
+                write_fermipy_config(fermipy_config, yaml_path)
 
             from fermipy.gtanalysis import GTAnalysis
 
@@ -287,7 +319,11 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
 
             with isolated_pfiles_env("fermipy_spectrum"):
                 gta = GTAnalysis(str(yaml_path), logging={"verbosity": common.verbosity})
-                gta.setup(overwrite=True)
+                if reuse_roi_path is not None and hasattr(gta, "load_roi"):
+                    gta.setup(overwrite=False)
+                    gta.load_roi(str(reuse_roi_path))
+                else:
+                    gta.setup(overwrite=True)
 
                 target_source = get_roi_source(gta, source_name)
                 canonical_name = str(source_field(target_source, "name") or source_name)
@@ -340,7 +376,8 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                         update_source=True,
                     )
 
-                gta.optimize()
+                if reuse_roi_path is None:
+                    gta.optimize()
                 gta.free_sources(free=False)
                 free_if_present(gta, "galdiff", free=False)
                 free_if_present(gta, "galdiff", free=True, pars=["Prefactor"])
@@ -383,6 +420,11 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                     sed_bins_per_decade=spectrum.sed_bins_per_decade,
                     explicit_loge_bins=spectrum.sed_loge_bins,
                 )
+                sed_outfile_arg = (
+                    str(step_dir / "sed")
+                    if step_dir.resolve() != workspace_dir.resolve()
+                    else "sed"
+                )
                 sed_raw = gta.sed(
                     source_name,
                     loge_bins=loge_bins,
@@ -392,7 +434,7 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                     write_fits=True,
                     write_npy=True,
                     make_plots=False,
-                    outfile="sed",
+                    outfile=sed_outfile_arg,
                 )
 
                 # fermipy's gta.sed() already runs bowtie() and stores it in sed_raw["model_flux"].
@@ -406,8 +448,9 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                 gta.write_roi("roi_final", make_plots=False)
                 source_summary = extract_source_summary(gta, source_name)
 
-            roi_fits_path = resolve_written_file(step_dir, "roi_final", ".fits")
-            roi_xml_path = resolve_written_xml(step_dir, "roi_final")
+            roi_fits_path = resolve_written_file(workspace_dir, "roi_final", ".fits")
+            roi_npy_path = resolve_written_file(workspace_dir, "roi_final", ".npy")
+            roi_xml_path = resolve_written_xml(workspace_dir, "roi_final")
             sed_fits_path = step_dir / "sed.fits"
             sed_npy_path = step_dir / "sed.npy"
             for label, artifact_path in (
@@ -418,7 +461,7 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
             ):
                 if not artifact_path.is_file():
                     raise FileNotFoundError(
-                        f"Expected {label} output not produced in {step_dir}: {artifact_path}"
+                        f"Expected {label} output not produced: {artifact_path}"
                     )
 
             sed_payload = _build_sed_payload(
@@ -454,8 +497,11 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
 
             outputs: dict[str, Any] = {
                 "dir": str(step_dir),
+                "workspace_dir": str(workspace_dir),
+                "reused_roi": str(reuse_roi_path) if reuse_roi_path is not None else None,
                 "config_yaml": str(yaml_path),
                 "roi_fits": str(roi_fits_path),
+                "roi_npy": str(roi_npy_path) if roi_npy_path.is_file() else None,
                 "roi_xml": str(roi_xml_path),
                 "sed_json": str(sed_json_path),
                 "sed_fits": str(sed_fits_path),
@@ -495,8 +541,10 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                     "source_summary": result["source_summary"],
                     "curvature": result["curvature"],
                     "sed_n_bins": result["sed_n_bins"],
+                    "workspace_dir": str(workspace_dir),
                     "roi_final_xml": str(roi_xml_path),
                     "roi_final_fits": str(roi_fits_path),
+                    "roi_final_npy": str(roi_npy_path) if roi_npy_path.is_file() else None,
                     "sed_json": str(sed_json_path),
                     "sed_fits": str(sed_fits_path),
                     "model_comparison_json": outputs["model_comparison_json"],
@@ -505,6 +553,22 @@ def run_spectrum(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                     "evtype": int(spectrum.evtype),
                 }
             )
+            fullband_ws = dict(state.workspaces.get("fullband", {}))
+            fullband_ws.update(
+                {
+                    "dir": str(workspace_dir),
+                    "config_yaml": str(yaml_path),
+                    "evclass": int(spectrum.evclass),
+                    "evtype": int(spectrum.evtype),
+                    "energy_min_mev": float(spectrum.energy_min_mev),
+                    "energy_max_mev": float(spectrum.energy_max_mev),
+                    "pixel_size_deg": float(common.pixel_size_deg),
+                    "roi_final_fits": str(roi_fits_path),
+                    "roi_final_npy": str(roi_npy_path) if roi_npy_path.is_file() else None,
+                    "roi_final_xml": str(roi_xml_path),
+                }
+            )
+            state.workspaces["fullband"] = sanitize_for_json(fullband_ws)
             state.record_step(STEP_NAME, "completed")
             save_target_state(output_dir, state)
             return result

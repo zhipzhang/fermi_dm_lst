@@ -18,8 +18,17 @@ Because ``fermipy`` / ``fermitools`` (in the ``fermi`` conda environment) and ``
 
 1. **Zero external core dependencies**: Top-level imports, configuration parsing, manifest I/O, YAML rendering, and CLI modules rely strictly on the Python 3.11+ standard library (``tomllib``, ``argparse``, ``dataclasses``, ``fcntl``).
 2. **Lazy scientific imports**: Heavy dependencies such as ``fermitools`` (``GtApp``), ``astropy``, ``numpy``, ``scipy``, ``fermipy`` (``GTAnalysis``), and ``gammapy`` are imported lazily inside the functions that require them.
-3. **File-based stage boundaries**: Stage 1 exports ``init/`` FITS + JSON manifests for Stage 2; Stage 2 exports standard JSON, XML, and FITS deliverables (``localization.json``, ``extension.json``, ``roi_final.xml``, ``sed.json``, ``sed.fits``) consumed independently by Stage 3 (``mwl``) and Stage 4 (``lst`` in ``lst_env``).
+3. **File-based stage boundaries**: Stage 1 exports ``init/`` FITS + JSON manifests for Stage 2; Stage 2 exports standard JSON, XML, and FITS deliverables (``localization.json``, ``extension.json``, ``roi_fullband/roi_final_00.xml``, ``sed.json``, ``sed.fits``) consumed independently by Stage 3 (``mwl``) and Stage 4 (``lst`` in ``lst_env``).
 4. **Non-invasive editable installs**: Install into each conda environment with ``pip install --no-build-isolation --no-deps -e .`` so existing conda scientific stacks remain untouched.
+
+Shared ROI Workspaces & Single Source of Truth
+----------------------------------------------
+
+Inside Stage 2 (``fermi_dm_lst.lat``), expensive Fermitools data cubes (``ft1_00.fits``, ``ccube_00.fits``, ``bexpmap_00.fits``, ``srcmap_00.fits``) are separated from lightweight per-step result directories and shared across all steps with identical event selections (controlled by ``[lat].reuse_workspaces = true``):
+
+- **Shared full-band workspace (``roi_fullband/``)**: Built once by ``01_baseline`` (``100 MeV - 1 TeV``, ``evtype = 3``) with ``roi_baseline.{fits,npy,_00.xml}``. ``04_spectrum`` reuses this workspace via ``setup(overwrite=False)`` + ``load_roi("roi_baseline")``, updates only the target morphology/position, refits, and writes the authoritative ``roi_final.{fits,npy,_00.xml}``. ``05_tsmap`` reloads ``roi_final`` directly with zero duplicate cube generation or refitting.
+- **Shared joint-PSF workspace (``roi_psf_gt1gev/``)**: Built once by ``02_localize`` (``> 1 GeV``, ``PSF0-3``) with ``roi_localized.{fits,npy,_00..03.xml}``, and reused directly by ``03_extension`` via ``setup(overwrite=False)`` + ``load_roi("roi_localized")``.
+- **Authoritative model consumption & explicit external injection**: Steps ``05_tsmap``, ``06_lightcurve``, and ``07_photons`` all consume the complete Step 04 ``roi_final`` model (including fitted ``galdiff``, ``isodiff``, and all background sources—preventing diffuse-freezing bias in ``06_lightcurve``). Every downstream step also accepts explicit external inputs via CLI flags (``--roi-dir``, ``--roi-name``, ``--roi-xml``, ``--free-galdiff``, ``--free-isodiff``, ``--keep-chunks``) or ``lat.toml`` for independent systematic checks.
 
 Exposed ``GTAnalysis`` Design Principle
 ---------------------------------------

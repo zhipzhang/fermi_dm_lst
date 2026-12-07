@@ -37,6 +37,7 @@ from fermi_dm_lst.lat.config import (
 from fermi_dm_lst.lat.runtime import angular_separation_deg, sanitize_for_json
 from fermi_dm_lst.lat.state import (
     TargetState,
+    fullband_workspace_dir_for,
     is_step_completed,
     lat_target_dir_for,
     load_target_state,
@@ -137,14 +138,31 @@ def _is_existing_file(raw_path: Any) -> bool:
     return isinstance(raw_path, str) and bool(raw_path.strip()) and Path(raw_path).is_file()
 
 
-def _resolve_spectrum_roi_xml(output_dir: Path, target_id: str, state: TargetState) -> Path:
-    """Locate Step 04 authoritative ``roi_final.xml`` from ``state.spectrum`` or disk."""
+def _resolve_spectrum_roi_xml(
+    output_dir: Path,
+    target_id: str,
+    state: TargetState,
+    *,
+    explicit_roi_xml: str | Path | None = None,
+) -> Path:
+    """Locate Step 04 authoritative ``roi_final.xml`` (explicit override > state > shared/step disk)."""
+    if explicit_roi_xml is not None:
+        explicit_path = Path(explicit_roi_xml).expanduser().resolve()
+        if not explicit_path.is_file():
+            raise RuntimeError(
+                f"Explicitly provided lat.photons.input_roi_xml does not exist: {explicit_path}"
+            )
+        return explicit_path
+
     spectrum_state = state.spectrum if isinstance(state.spectrum, Mapping) else {}
     outputs_map = spectrum_state.get("outputs")
+    workspaces_map = state.workspaces if isinstance(state.workspaces, Mapping) else {}
+    fullband_ws = workspaces_map.get("fullband")
     candidates: list[Any] = [
         spectrum_state.get("roi_final_xml"),
         outputs_map.get("roi_xml") if isinstance(outputs_map, Mapping) else None,
         spectrum_state.get("roi_xml"),
+        fullband_ws.get("roi_final_xml") if isinstance(fullband_ws, Mapping) else None,
     ]
     explicit_paths: list[Path] = []
     for raw in candidates:
@@ -161,14 +179,18 @@ def _resolve_spectrum_roi_xml(output_dir: Path, target_id: str, state: TargetSta
             f"{target_id!r}: {explicit_paths[0]}"
         )
 
-    fallback_dir = step_dir_for(output_dir, target_id, "04_spectrum")
-    fallback_xml = resolve_written_xml(fallback_dir, "roi_final")
-    if fallback_xml.is_file():
-        return fallback_xml
+    for fallback_dir in (
+        fullband_workspace_dir_for(output_dir, target_id),
+        step_dir_for(output_dir, target_id, "04_spectrum"),
+    ):
+        fallback_xml = resolve_written_xml(fallback_dir, "roi_final")
+        if fallback_xml.is_file():
+            return fallback_xml
 
+    expected = fullband_workspace_dir_for(output_dir, target_id) / "roi_final_00.xml"
     raise RuntimeError(
         f"Step 04 (04_spectrum) roi_final.xml is missing for {target_id!r}; "
-        f"expected in state.spectrum or {fallback_dir / 'roi_final.xml'}."
+        f"expected in state.spectrum or {expected}."
     )
 
 
@@ -457,7 +479,12 @@ def run_photons(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, An
         state = load_target_state(output_dir, target, source_name)
         try:
             stage1 = load_stage1_inputs(output_dir, target)
-            roi_final_xml = _resolve_spectrum_roi_xml(output_dir, target.id, state)
+            roi_final_xml = _resolve_spectrum_roi_xml(
+                output_dir,
+                target.id,
+                state,
+                explicit_roi_xml=photons_cfg.input_roi_xml,
+            )
             roi_stat = file_fingerprint(roi_final_xml)
 
             active_ra, active_dec = state.active_position(include_extension=True)

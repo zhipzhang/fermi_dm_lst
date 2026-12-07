@@ -19,7 +19,13 @@ from fermi_dm_lst.lat.config import (
 from fermi_dm_lst.lat.plotting import generate_target_plots
 from fermi_dm_lst.lat.preflight import check_lat_environment, resolve_diffuse_paths
 from fermi_dm_lst.lat.render import build_fermipy_config, dump_yaml, write_fermipy_config
-from fermi_dm_lst.lat.state import lat_target_dir_for, load_target_state, step_dir_for
+from fermi_dm_lst.lat.state import (
+    fullband_workspace_dir_for,
+    lat_target_dir_for,
+    load_target_state,
+    psf_workspace_dir_for,
+    step_dir_for,
+)
 from fermi_dm_lst.lat.steps import (
     run_baseline,
     run_extension,
@@ -61,13 +67,23 @@ def _flatten_target_args(args: argparse.Namespace) -> argparse.Namespace:
     return args
 
 
-def _load_effective_config(args: argparse.Namespace) -> LatWorkflowConfig:
+def _load_effective_config(args: argparse.Namespace, *, step_key: str | None = None) -> LatWorkflowConfig:
     config = load_lat_config(args.config)
+    reuse_override = False if getattr(args, "no_reuse_workspaces", False) else None
+    keep_chunks = getattr(args, "keep_chunks", False)
     return apply_lat_cli_overrides(
         config,
         n_workers=args.workers,
         overwrite=True if args.force else None,
         output_dir=args.output_dir,
+        reuse_workspaces=reuse_override,
+        step_key=step_key,
+        input_roi_dir=getattr(args, "roi_dir", None),
+        input_roi_name=getattr(args, "roi_name", None),
+        input_roi_xml=getattr(args, "roi_xml", None),
+        free_galdiff_norm=True if getattr(args, "free_galdiff", False) else None,
+        free_isodiff_norm=True if getattr(args, "free_isodiff", False) else None,
+        cleanup_chunks=False if keep_chunks else None,
     )
 
 
@@ -206,6 +222,11 @@ def _build_step_preview_specs(
 
     if step == "baseline":
         cfg = config.baseline
+        outdir = (
+            fullband_workspace_dir_for(output_dir, target.id)
+            if common.reuse_workspaces
+            else step_dir_for(output_dir, target.id, "01_baseline")
+        )
         return [
             (
                 "preview_baseline.yaml",
@@ -216,13 +237,19 @@ def _build_step_preview_specs(
                     emax=cfg.energy_max_mev,
                     ra_deg=target.ra_deg,
                     dec_deg=target.dec_deg,
-                    step_outdir=step_dir_for(output_dir, target.id, "01_baseline"),
+                    step_outdir=outdir,
                     added_sources=(),
                 ),
             )
         ]
     if step == "localize":
         cfg = config.localize
+        primary_tag = energy_threshold_tag(cfg.primary_energy_min_mev)
+        primary_outdir = (
+            psf_workspace_dir_for(output_dir, target.id, primary_tag)
+            if common.reuse_workspaces
+            else step_dir_for(output_dir, target.id, "02_localize") / f"psf_gt{primary_tag}"
+        )
         specs = [
             (
                 "preview_localize.yaml",
@@ -234,15 +261,18 @@ def _build_step_preview_specs(
                     pixel_size_deg=cfg.primary_pixel_size_deg,
                     ra_deg=target.ra_deg,
                     dec_deg=target.dec_deg,
-                    step_outdir=(
-                        step_dir_for(output_dir, target.id, "02_localize")
-                        / f"psf_gt{energy_threshold_tag(cfg.primary_energy_min_mev)}"
-                    ),
+                    step_outdir=primary_outdir,
                     added_sources=state.added_sources,
                 ),
             )
         ]
         if cfg.compare_high_energy:
+            he_tag = energy_threshold_tag(cfg.high_energy_min_mev)
+            he_outdir = (
+                psf_workspace_dir_for(output_dir, target.id, he_tag)
+                if common.reuse_workspaces
+                else step_dir_for(output_dir, target.id, "02_localize") / f"gt{he_tag}"
+            )
             specs.append(
                 (
                     "preview_localize_high_energy.yaml",
@@ -254,10 +284,7 @@ def _build_step_preview_specs(
                         pixel_size_deg=cfg.high_energy_pixel_size_deg,
                         ra_deg=target.ra_deg,
                         dec_deg=target.dec_deg,
-                        step_outdir=(
-                            step_dir_for(output_dir, target.id, "02_localize")
-                            / f"gt{energy_threshold_tag(cfg.high_energy_min_mev)}"
-                        ),
+                        step_outdir=he_outdir,
                         added_sources=state.added_sources,
                     ),
                 )
@@ -266,6 +293,12 @@ def _build_step_preview_specs(
     if step == "extension":
         cfg = config.extension
         ra_deg, dec_deg = state.active_position(include_extension=False)
+        ext_tag = energy_threshold_tag(cfg.energy_min_mev)
+        ext_outdir = (
+            psf_workspace_dir_for(output_dir, target.id, ext_tag)
+            if common.reuse_workspaces
+            else step_dir_for(output_dir, target.id, "03_extension") / f"gt{ext_tag}"
+        )
         specs = [
             (
                 "preview_extension.yaml",
@@ -277,16 +310,13 @@ def _build_step_preview_specs(
                     pixel_size_deg=cfg.pixel_size_deg,
                     ra_deg=ra_deg,
                     dec_deg=dec_deg,
-                    step_outdir=(
-                        step_dir_for(output_dir, target.id, "03_extension")
-                        / f"gt{energy_threshold_tag(cfg.energy_min_mev)}"
-                    ),
+                    step_outdir=ext_outdir,
                     added_sources=state.added_sources,
                 ),
             )
         ]
         if cfg.run_full_band_check:
-            target_extract = config.base.resolve_target_extract(target)
+            target_extract = config.base.resolve_target_extract_params(target)
             full_emin = max(config.baseline.energy_min_mev, target_extract.emin_mev)
             full_emax = min(config.baseline.energy_max_mev, target_extract.emax_mev)
             specs.append(
@@ -310,6 +340,11 @@ def _build_step_preview_specs(
     if step == "spectrum":
         cfg = config.spectrum
         ra_deg, dec_deg = state.active_position(include_extension=True)
+        spec_outdir = (
+            fullband_workspace_dir_for(output_dir, target.id)
+            if common.reuse_workspaces
+            else step_dir_for(output_dir, target.id, "04_spectrum")
+        )
         return [
             (
                 "preview_spectrum.yaml",
@@ -320,7 +355,7 @@ def _build_step_preview_specs(
                     emax=cfg.energy_max_mev,
                     ra_deg=ra_deg,
                     dec_deg=dec_deg,
-                    step_outdir=step_dir_for(output_dir, target.id, "04_spectrum"),
+                    step_outdir=spec_outdir,
                     added_sources=state.added_sources,
                 ),
             )
@@ -328,6 +363,11 @@ def _build_step_preview_specs(
     if step == "tsmap":
         cfg = config.tsmap
         ra_deg, dec_deg = state.active_position(include_extension=True)
+        ts_outdir = (
+            fullband_workspace_dir_for(output_dir, target.id)
+            if common.reuse_workspaces
+            else step_dir_for(output_dir, target.id, "05_tsmap")
+        )
         return [
             (
                 "preview_tsmap.yaml",
@@ -338,7 +378,7 @@ def _build_step_preview_specs(
                     emax=cfg.energy_max_mev,
                     ra_deg=ra_deg,
                     dec_deg=dec_deg,
-                    step_outdir=step_dir_for(output_dir, target.id, "05_tsmap"),
+                    step_outdir=ts_outdir,
                     added_sources=state.added_sources,
                 ),
             )
@@ -408,7 +448,7 @@ def _run_step_for_targets(
 def _make_step_handler(step_key: str, runner_attr: str):
     def _handler(args: argparse.Namespace) -> int:
         _flatten_target_args(args)
-        config = _load_effective_config(args)
+        config = _load_effective_config(args, step_key=step_key)
         targets = _resolve_targets(config, args.targets)
         _run_step_for_targets(config, targets, step_key, runner_attr)
         return 0
@@ -486,6 +526,12 @@ def _build_common_parent_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override base [paths].output_dir.",
     )
+    common.add_argument(
+        "--no-reuse-workspaces",
+        action="store_true",
+        default=False,
+        help="Disable shared ROI workspace reuse (sets [lat].reuse_workspaces=false).",
+    )
     return common
 
 
@@ -554,6 +600,54 @@ def register_lat_subparser(
             parents=[common],
             help=step_helps[step_key],
         )
+        if step_key in ("extension", "spectrum", "tsmap"):
+            step_parser.add_argument(
+                "--roi-dir",
+                type=Path,
+                default=None,
+                help=(
+                    f"Explicit shared fermipy ROI workspace directory to load for {step_key} "
+                    f"(overrides [lat.{step_key}].input_roi_dir)."
+                ),
+            )
+            step_parser.add_argument(
+                "--roi-name",
+                type=str,
+                default=None,
+                help=(
+                    f"Saved ROI stem to load via gta.load_roi() "
+                    f"(overrides [lat.{step_key}].input_roi_name)."
+                ),
+            )
+        if step_key in ("tsmap", "lightcurve", "photons"):
+            step_parser.add_argument(
+                "--roi-xml",
+                type=Path,
+                default=None,
+                help=(
+                    f"Explicit Fermitools ROI XML model to load for {step_key} "
+                    f"(overrides [lat.{step_key}].input_roi_xml; defaults to Step 04 roi_final)."
+                ),
+            )
+        if step_key == "lightcurve":
+            step_parser.add_argument(
+                "--free-galdiff",
+                action="store_true",
+                default=False,
+                help="Free galdiff Prefactor inside each light-curve time bin.",
+            )
+            step_parser.add_argument(
+                "--free-isodiff",
+                action="store_true",
+                default=False,
+                help="Free isodiff Normalization inside each light-curve time bin.",
+            )
+            step_parser.add_argument(
+                "--keep-chunks",
+                action="store_true",
+                default=False,
+                help="Retain intermediate per-chunk FITS cubes/srcmaps (sets cleanup_chunks=false).",
+            )
         step_parser.set_defaults(handler=_make_step_handler(step_key, runner_attr))
 
     plot_parser = lat_sub.add_parser(

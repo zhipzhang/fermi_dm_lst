@@ -172,7 +172,7 @@ def build_fermipy_config(
         "tmin": float(tmin),
         "tmax": float(tmax),
         "evclass": int(evclass),
-        "filter": _require_path_text(gtmktime_filter, "gtmktime_filter"),
+        "filter": None if common.skip_gtmktime else _require_path_text(gtmktime_filter, "gtmktime_filter"),
         "roicut": "no",
         "ra": float(ra_deg),
         "dec": float(dec_deg),

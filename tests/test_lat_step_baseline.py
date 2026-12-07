@@ -376,7 +376,8 @@ def test_run_baseline_full_flow_and_candidate_filtering(
     gta = instances[0]
 
     step_dir = config.base.paths.output_dir / "lat" / "T1" / "01_baseline"
-    yaml_path = step_dir / "config.yaml"
+    ws_dir = config.base.paths.output_dir / "lat" / "T1" / "roi_fullband"
+    yaml_path = ws_dir / "config.yaml"
     assert yaml_path.is_file()
     yaml_text = yaml_path.read_text(encoding="utf-8")
     assert "galdiff:" in yaml_text
@@ -404,7 +405,7 @@ def test_run_baseline_full_flow_and_candidate_filtering(
         for call in gta.free_source_calls
     )
     assert any(
-        call["name"] == "PS J0015.0+0200" and call["free"] is True and call["pars"] == ["norm"]
+        call["name"] == "PS J0015.0+0200" and call["free"] is True and call["pars"] == "norm"
         for call in gta.free_source_calls
     )
     assert len(result["added_sources"]) == 2

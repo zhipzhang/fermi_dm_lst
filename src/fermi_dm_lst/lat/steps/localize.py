@@ -19,13 +19,16 @@ from fermi_dm_lst.lat.runtime import (
     extract_source_summary,
     fit_roi,
     free_if_present,
+    get_roi_source,
     is_finite_number,
     sanitize_for_json,
+    source_field,
 )
 from fermi_dm_lst.lat.state import (
     is_step_completed,
     lat_target_dir_for,
     load_target_state,
+    psf_workspace_dir_for,
     save_target_state,
     step_dir_for,
 )
@@ -159,6 +162,20 @@ def _run_single_localize(
             retries=common.retries,
             context=f"Localization pre-fit for {source_name!r}",
         )
+        # Work around Fermitools 2.5.1 + fermipy 1.4.2 bug where setSourceMapImage()
+        # does not refresh FITS-loaded sparse SourceMaps during _scan_position().
+        if hasattr(gta, "set_source_morphology"):
+            target_source = get_roi_source(gta, source_name)
+            canonical_name = str(source_field(target_source, "name") or source_name)
+            current_ra = source_field(target_source, "ra")
+            current_dec = source_field(target_source, "dec")
+            if is_finite_number(current_ra) and is_finite_number(current_dec):
+                gta.set_source_morphology(
+                    canonical_name,
+                    spatial_model="PointSource",
+                    spatial_pars={"ra": float(current_ra), "dec": float(current_dec)},
+                    use_pylike=True,
+                )
         localize_raw = gta.localize(
             source_name,
             dtheta_max=localize.search_radius_deg,
@@ -192,8 +209,18 @@ def run_localize(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
 
     target_dir = lat_target_dir_for(output_dir, target.id)
     step_dir = step_dir_for(output_dir, target.id, STEP_NAME)
-    primary_dir = step_dir / f"psf_gt{energy_threshold_tag(localize.primary_energy_min_mev)}"
-    high_energy_dir = step_dir / f"gt{energy_threshold_tag(localize.high_energy_min_mev)}"
+    primary_tag = energy_threshold_tag(localize.primary_energy_min_mev)
+    he_tag = energy_threshold_tag(localize.high_energy_min_mev)
+    primary_dir = (
+        psf_workspace_dir_for(output_dir, target.id, primary_tag)
+        if common.reuse_workspaces
+        else step_dir / f"psf_gt{primary_tag}"
+    )
+    high_energy_dir = (
+        psf_workspace_dir_for(output_dir, target.id, he_tag)
+        if common.reuse_workspaces
+        else step_dir / f"gt{he_tag}"
+    )
     result_path = step_dir / "localization.json"
     primary_yaml_path = primary_dir / "config.yaml"
     high_energy_yaml_path = high_energy_dir / "config.yaml"
@@ -213,6 +240,7 @@ def run_localize(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
         started_at = time.monotonic()
         state = load_target_state(output_dir, target, source_name)
         try:
+            step_dir.mkdir(parents=True, exist_ok=True)
             primary_dir.mkdir(parents=True, exist_ok=True)
             stage1 = load_stage1_inputs(output_dir, target)
             diffuse = resolve_diffuse_paths(
@@ -276,6 +304,7 @@ def run_localize(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                 )
 
             primary_roi_fits = resolve_written_file(primary_dir, "roi_localized", ".fits")
+            primary_roi_npy = resolve_written_file(primary_dir, "roi_localized", ".npy")
             primary_roi_xml = resolve_written_xml(primary_dir, "roi_localized")
             for label, artifact_path in (
                 ("primary roi_localized FITS", primary_roi_fits),
@@ -366,6 +395,7 @@ def run_localize(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                     "dir": str(primary_dir),
                     "config_yaml": str(primary_yaml_path),
                     "roi_fits": str(primary_roi_fits),
+                    "roi_npy": str(primary_roi_npy) if primary_roi_npy.is_file() else None,
                     "roi_xml": str(primary_roi_xml),
                 },
                 "high_energy": high_energy_outputs,
@@ -413,6 +443,22 @@ def run_localize(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, A
                     "primary": result["primary"],
                     "high_energy": result["high_energy"],
                     "offsets": result["offsets"],
+                }
+            )
+            state.workspaces["psf_primary"] = sanitize_for_json(
+                {
+                    "dir": str(primary_dir),
+                    "config_yaml": str(primary_yaml_path),
+                    "evclass": int(localize.evclass),
+                    "psf_evtypes": [int(evtype) for evtype in localize.psf_evtypes],
+                    "energy_min_mev": float(localize.primary_energy_min_mev),
+                    "energy_max_mev": float(localize.primary_energy_max_mev),
+                    "pixel_size_deg": float(localize.primary_pixel_size_deg),
+                    "roi_localized_fits": str(primary_roi_fits),
+                    "roi_localized_npy": (
+                        str(primary_roi_npy) if primary_roi_npy.is_file() else None
+                    ),
+                    "roi_localized_xml": str(primary_roi_xml),
                 }
             )
             state.record_step(STEP_NAME, "completed")

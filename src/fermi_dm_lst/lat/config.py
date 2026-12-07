@@ -344,6 +344,8 @@ class LatExtensionConfig:
     free_background: bool = False
     ts_ext_threshold: float = 16.0
     run_full_band_check: bool = False
+    input_roi_dir: str | None = None
+    input_roi_name: str = "roi_localized"
 
     def validate(self, *, base_evclass: int, base_evtype: int = 3) -> None:
         _validate_evclass(self.evclass, base_evclass, "lat.extension.evclass")
@@ -363,6 +365,9 @@ class LatExtensionConfig:
             )
         if self.width_nsteps < 2:
             raise ValueError("lat.extension.width_nsteps must be >= 2.")
+        if self.input_roi_dir is not None:
+            _require_non_empty_str(self.input_roi_dir, "lat.extension.input_roi_dir")
+        _require_non_empty_str(self.input_roi_name, "lat.extension.input_roi_name")
 
 
 @dataclass(frozen=True)
@@ -385,6 +390,8 @@ class LatSpectrumConfig:
     sed_use_local_index: bool = True
     sed_ul_ts_threshold: float = 4.0
     sed_loge_bins: tuple[float, ...] | None = None
+    input_roi_dir: str | None = None
+    input_roi_name: str = "roi_baseline"
 
     def validate(
         self, *, base_evclass: int, base_evtype: int = 3, energy_bins_per_decade: int
@@ -407,6 +414,9 @@ class LatSpectrumConfig:
                 "sed_ul_ts_threshold",
             ),
         )
+        if self.input_roi_dir is not None:
+            _require_non_empty_str(self.input_roi_dir, "lat.spectrum.input_roi_dir")
+        _require_non_empty_str(self.input_roi_name, "lat.spectrum.input_roi_name")
         if not math.isfinite(self.curvature_index2) or not math.isfinite(self.sed_bin_index):
             raise ValueError("lat.spectrum curvature_index2 and sed_bin_index must be finite.")
         if self.sed_bins_per_decade < 1:
@@ -457,6 +467,9 @@ class LatTsmapConfig:
     residual_index: float = 2.0
     target_indices: tuple[float, ...] = (1.6, 1.8, 2.0, 2.2, 2.4)
     max_kernel_radius_deg: float = 3.0
+    input_roi_dir: str | None = None
+    input_roi_name: str = "roi_final"
+    input_roi_xml: str | None = None
 
     def validate(self, *, base_evclass: int, base_evtype: int = 3) -> None:
         _require_energy_range(self.energy_min_mev, self.energy_max_mev, "lat.tsmap")
@@ -467,6 +480,11 @@ class LatTsmapConfig:
         if not self.target_indices or any(not math.isfinite(val) for val in self.target_indices):
             raise ValueError("lat.tsmap.target_indices must be a non-empty list of finite numbers.")
         _validate_numeric_fields(self, "lat.tsmap", positive=("max_kernel_radius_deg",))
+        if self.input_roi_dir is not None:
+            _require_non_empty_str(self.input_roi_dir, "lat.tsmap.input_roi_dir")
+        _require_non_empty_str(self.input_roi_name, "lat.tsmap.input_roi_name")
+        if self.input_roi_xml is not None:
+            _require_non_empty_str(self.input_roi_xml, "lat.tsmap.input_roi_xml")
 
 
 @dataclass(frozen=True)
@@ -481,9 +499,13 @@ class LatLightcurveConfig:
     energy_bins_per_decade: int = 8
     free_neighbor_radius_deg: float = 3.0
     free_neighbor_min_ts: float = 25.0
+    free_galdiff_norm: bool = False
+    free_isodiff_norm: bool = False
     ul_ts_threshold: float = 9.0
     ul_confidence: float = 0.95
     systematic_error: float = 0.02
+    cleanup_chunks: bool = True
+    input_roi_xml: str | None = None
 
     def validate(self, *, base_evclass: int, base_evtype: int = 3) -> None:
         _validate_evclass(self.evclass, base_evclass, "lat.lightcurve.evclass")
@@ -508,6 +530,8 @@ class LatLightcurveConfig:
         )
         if not (0.0 < self.ul_confidence < 1.0):
             raise ValueError("lat.lightcurve.ul_confidence must be strictly in (0, 1).")
+        if self.input_roi_xml is not None:
+            _require_non_empty_str(self.input_roi_xml, "lat.lightcurve.input_roi_xml")
 
 
 @dataclass(frozen=True)
@@ -523,6 +547,7 @@ class LatPhotonsConfig:
     cmap_energy_min_mev_list: tuple[float, ...] = (10000.0, 30000.0, 100000.0)
     cmap_width_deg: float = 2.0
     cmap_pixel_size_deg: float = 0.05
+    input_roi_xml: str | None = None
 
     def validate(self, *, spectrum: LatSpectrumConfig) -> None:
         _require_energy_range(
@@ -564,6 +589,8 @@ class LatPhotonsConfig:
                 "cmap_pixel_size_deg",
             ),
         )
+        if self.input_roi_xml is not None:
+            _require_non_empty_str(self.input_roi_xml, "lat.photons.input_roi_xml")
 
 
 @dataclass(frozen=True)
@@ -591,6 +618,8 @@ class LatCommonConfig:
     n_workers: int = 4
     overwrite: bool = False
     make_plots: bool = True
+    reuse_workspaces: bool = True
+    skip_gtmktime: bool = False
     extra_fermipy: dict[str, Any] = field(default_factory=dict)
 
     def validate(self) -> None:
@@ -797,11 +826,19 @@ def apply_lat_cli_overrides(
     n_workers: int | None = None,
     overwrite: bool | None = None,
     make_plots: bool | None = None,
+    reuse_workspaces: bool | None = None,
     chatter: int | None = None,
     galdiff: str | Path | None = None,
     isodiff_dir: str | Path | None = None,
     extdir: str | Path | None = None,
     catalog: str | None = None,
+    step_key: str | None = None,
+    input_roi_dir: str | Path | None = None,
+    input_roi_name: str | None = None,
+    input_roi_xml: str | Path | None = None,
+    free_galdiff_norm: bool | None = None,
+    free_isodiff_norm: bool | None = None,
+    cleanup_chunks: bool | None = None,
 ) -> LatWorkflowConfig:
     """Return a validated copy of ``config`` with non-None CLI overrides applied."""
     updated_base = apply_cli_overrides(config.base, scfile=scfile, output_dir=output_dir)
@@ -809,6 +846,7 @@ def apply_lat_cli_overrides(
         "n_workers": n_workers,
         "overwrite": overwrite,
         "make_plots": make_plots,
+        "reuse_workspaces": reuse_workspaces,
         "chatter": chatter,
         "galdiff": str(galdiff) if galdiff is not None else None,
         "isodiff_dir": str(isodiff_dir) if isodiff_dir is not None else None,
@@ -819,6 +857,52 @@ def apply_lat_cli_overrides(
     updated_common = (
         replace(config.common, **common_overrides) if common_overrides else config.common
     )
-    updated = replace(config, base=updated_base, common=updated_common)
+
+    section_updates: dict[str, Any] = {}
+    if step_key == "extension":
+        ext_ov: dict[str, Any] = {}
+        if input_roi_dir is not None:
+            ext_ov["input_roi_dir"] = str(input_roi_dir)
+        if input_roi_name is not None:
+            ext_ov["input_roi_name"] = input_roi_name
+        if ext_ov:
+            section_updates["extension"] = replace(config.extension, **ext_ov)
+    elif step_key == "spectrum":
+        spec_ov: dict[str, Any] = {}
+        if input_roi_dir is not None:
+            spec_ov["input_roi_dir"] = str(input_roi_dir)
+        if input_roi_name is not None:
+            spec_ov["input_roi_name"] = input_roi_name
+        if spec_ov:
+            section_updates["spectrum"] = replace(config.spectrum, **spec_ov)
+    elif step_key == "tsmap":
+        ts_ov: dict[str, Any] = {}
+        if input_roi_dir is not None:
+            ts_ov["input_roi_dir"] = str(input_roi_dir)
+        if input_roi_name is not None:
+            ts_ov["input_roi_name"] = input_roi_name
+        if input_roi_xml is not None:
+            ts_ov["input_roi_xml"] = str(input_roi_xml)
+        if ts_ov:
+            section_updates["tsmap"] = replace(config.tsmap, **ts_ov)
+    elif step_key == "lightcurve":
+        lc_ov: dict[str, Any] = {}
+        if input_roi_xml is not None:
+            lc_ov["input_roi_xml"] = str(input_roi_xml)
+        if free_galdiff_norm is not None:
+            lc_ov["free_galdiff_norm"] = free_galdiff_norm
+        if free_isodiff_norm is not None:
+            lc_ov["free_isodiff_norm"] = free_isodiff_norm
+        if cleanup_chunks is not None:
+            lc_ov["cleanup_chunks"] = cleanup_chunks
+        if lc_ov:
+            section_updates["lightcurve"] = replace(config.lightcurve, **lc_ov)
+    elif step_key == "photons":
+        if input_roi_xml is not None:
+            section_updates["photons"] = replace(
+                config.photons, input_roi_xml=str(input_roi_xml)
+            )
+
+    updated = replace(config, base=updated_base, common=updated_common, **section_updates)
     updated.validate()
     return updated

@@ -11,47 +11,75 @@ Every Stage 2 run is executed via the ``fermi-dm-lst lat`` CLI subcommands:
    fermi-dm-lst lat render     -c configs/lat.toml --step baseline [--allow-placeholders]
    fermi-dm-lst lat baseline   -c configs/lat.toml
    fermi-dm-lst lat localize   -c configs/lat.toml
-   fermi-dm-lst lat extension  -c configs/lat.toml
-   fermi-dm-lst lat spectrum   -c configs/lat.toml
-   fermi-dm-lst lat tsmap      -c configs/lat.toml
-   fermi-dm-lst lat lightcurve -c configs/lat.toml
-   fermi-dm-lst lat photons    -c configs/lat.toml
+   fermi-dm-lst lat extension  -c configs/lat.toml [--roi-dir PATH] [--roi-name roi_localized]
+   fermi-dm-lst lat spectrum   -c configs/lat.toml [--roi-dir PATH] [--roi-name roi_baseline]
+   fermi-dm-lst lat tsmap      -c configs/lat.toml [--roi-dir PATH] [--roi-name roi_final] [--roi-xml PATH]
+   fermi-dm-lst lat lightcurve -c configs/lat.toml [--roi-xml PATH] [--free-galdiff] [--free-isodiff] [--keep-chunks]
+   fermi-dm-lst lat photons    -c configs/lat.toml [--roi-xml PATH]
    fermi-dm-lst lat plot       -c configs/lat.toml
    fermi-dm-lst lat all        -c configs/lat.toml [--skip-plots]
 
-Common CLI flags across all subcommands are ``-t`` / ``--target`` (repeatable or comma-separated target IDs; defaults to all enabled targets), ``--force`` (bypass step caches), ``-j`` / ``--workers`` (override ``[lat].n_workers``), and ``--output-dir`` (override base ``[paths].output_dir``). ``render`` accepts ``--step`` (``baseline``, ``localize``, ``extension``, ``spectrum``, ``tsmap``), ``--stdout``, and ``--allow-placeholders``; ``all`` accepts ``--skip-plots`` to skip figure generation after Step 07.
+Common CLI flags across all subcommands are ``-t`` / ``--target`` (repeatable or comma-separated target IDs; defaults to all enabled targets), ``--force`` (bypass step caches), ``-j`` / ``--workers`` (override ``[lat].n_workers``), ``--output-dir`` (override base ``[paths].output_dir``), and ``--no-reuse-workspaces`` (disable shared workspace reuse). Downstream steps also accept explicit external model inputs: ``--roi-dir`` / ``--roi-name`` (on ``extension``, ``spectrum``, ``tsmap``), ``--roi-xml`` (on ``tsmap``, ``lightcurve``, ``photons``), and ``--free-galdiff`` / ``--free-isodiff`` / ``--keep-chunks`` (on ``lightcurve``). ``render`` accepts ``--step`` (``baseline``, ``localize``, ``extension``, ``spectrum``, ``tsmap``), ``--stdout``, and ``--allow-placeholders``; ``all`` accepts ``--skip-plots`` to skip figure generation after Step 07.
 
-Pipeline Overview & State Flow
-------------------------------
+Pipeline Overview, Directory Layout & State Flow
+------------------------------------------------
+
+Shared Workspace Layout
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Each target separates **shared Fermitools ROI workspaces** (expensive counts/exposure/source maps computed once per distinct event selection) from **lightweight per-step deliverable directories** under ``<output_dir>/lat/<target_id>/``:
+
+.. code-block:: text
+
+   <output_dir>/lat/<target_id>/
+   ├── target_state.json                  # Persistent state + shared workspace pointers
+   ├── roi_fullband/                      # Shared 100 MeV - 1 TeV (evtype=3) workspace (Steps 01 -> 04 -> 05)
+   │   ├── config.yaml
+   │   ├── ft1_00.fits, ccube_00.fits, bexpmap_00.fits, srcmap_00.fits
+   │   ├── roi_baseline.{fits,npy,_00.xml}# Written by Step 01 (baseline + find_sources)
+   │   └── roi_final.{fits,npy,_00.xml}   # Written by Step 04 -> authoritative ROI model for Steps 05, 06, 07
+   ├── roi_psf_gt1gev/                    # Shared >1 GeV PSF0-3 workspace (Steps 02 -> 03)
+   │   └── roi_localized.{fits,npy,_00..03.xml}
+   ├── roi_psf_gt10gev/                   # Optional >10 GeV PSF0-3 check workspace (Step 02)
+   ├── 01_baseline/                       # baseline.json, new_sources.json
+   ├── 02_localize/                       # localization.json
+   ├── 03_extension/                      # extension.json, gt1gev/ext_*.{fits,npy}
+   ├── 04_spectrum/                       # spectrum.json, sed.{json,fits,npy}, model_comparison.json
+   ├── 05_tsmap/                          # tsmap.json, residual_*_tsmap.{fits,npy}, target_*_tsmap.{fits,npy}
+   ├── 06_lightcurve/                     # lightcurve_summary.json, band_<tag>/lightcurve.{json,csv}
+   ├── 07_photons/                        # photons_summary.json, high_energy_photons.{json,csv}, cmap_*.fits
+   └── plots/                             # Read-only diagnostic PNGs + plots_summary.json
 
 Scientific Loop
 ^^^^^^^^^^^^^^^
 
-Stage 2 decomposes the *Fermi*-LAT analysis of each target into seven sequential, checkpointed steps under ``<output_dir>/lat/<target_id>/``:
+Stage 2 decomposes the *Fermi*-LAT analysis of each target into seven sequential, checkpointed steps:
 
-1. **``01_baseline`` — Clear the ROI & discover uncataloged background sources**:
-   Fits the ``100 MeV - 1 TeV`` ROI around the catalog position and runs ``gta.find_sources`` to identify unmodeled background field sources (``> 5σ``) while protecting a ``0.5°`` exclusion zone around the target.
-2. **``02_localize`` & ``03_extension`` — Joint-PSF geometry refinement**:
-   Splits events into ``PSF0-3`` (``evtype = [4, 8, 16, 32]``) above ``1 GeV`` to sharpen the PSF core. ``02_localize`` relocalizes the target (plus an optional ``> 10 GeV`` position check for counterpart separation tests); ``03_extension`` tests ``RadialGaussian`` and ``RadialDisk`` spatial extension against a point source.
-3. **``04_spectrum`` — Authoritative broadband spectral model & SED**:
-   Adopts the refined position and morphology over ``100 MeV - 1 TeV``, performs the broadband ROI fit, runs spectral curvature tests (``PowerLaw`` vs. ``LogParabola`` / ``PLSuperExpCutoff``), extracts the ``bowtie`` band, and writes the SED and ``roi_final.xml``.
-4. **``05_tsmap``, ``06_lightcurve``, & ``07_photons`` — Diagnostics**:
-   Using the adopted position, morphology, and Step 04 spectral parameters, ``05_tsmap`` checks ROI residuals and target-excluded TS maps across five spectral indices; ``06_lightcurve`` evaluates semi-annual flux histories matched to Stage 1 ``ltcube_cXXX.fits`` chunks and computes ``TS_var`` / ``chi2_var``; and ``07_photons`` computes ``gtsrcprob`` photon association probabilities, exports high-energy photon tables (JSON/CSV), and builds zoomed ``gtbin`` ``CMAP`` counts maps.
+1. **``01_baseline`` — Build shared ``roi_fullband/`` & discover uncataloged field sources**:
+   Runs ``setup(overwrite=True)`` once in ``roi_fullband/`` over ``100 MeV - 1 TeV`` around the catalog position, runs ``gta.find_sources`` (``> 5σ``) while protecting a ``0.5°`` guard zone around the target, and writes ``roi_baseline.{fits,npy,_00.xml}``.
+2. **``02_localize`` & ``03_extension`` — Shared joint-PSF geometry refinement (``roi_psf_gt1gev/``)**:
+   ``02_localize`` builds the 4-component ``PSF0-3`` (``evtype = [4, 8, 16, 32]``) workspace above ``1 GeV``, relocalizes the target (plus optional ``> 10 GeV`` check in ``roi_psf_gt10gev/``), and writes ``roi_localized.{fits,npy,_00..03.xml}``. ``03_extension`` directly reuses ``roi_psf_gt1gev/`` via ``setup(overwrite=False)`` + ``load_roi("roi_localized")`` to profile ``RadialGaussian`` and ``RadialDisk`` without rebuilding PSF cubes.
+3. **``04_spectrum`` — Authoritative broadband ROI model & SED (reusing ``roi_fullband/``)**:
+   Reloads ``roi_fullband/roi_baseline`` via ``setup(overwrite=False)`` + ``load_roi("roi_baseline")``, updates only the target's refined position/morphology (recomputing a single source map HDU), performs the global fit + curvature test + binned SED, and writes the authoritative ``roi_fullband/roi_final.{fits,npy,_00.xml}``.
+4. **``05_tsmap``, ``06_lightcurve``, & ``07_photons`` — Diagnostics consuming ``roi_final``**:
+   - ``05_tsmap`` reloads ``roi_fullband/roi_final`` directly (zero redundant cube building or refitting) and writes residual and target-excluded TS maps into ``05_tsmap/``;
+   - ``06_lightcurve`` builds each semi-annual chunk matched to Stage 1 ``ltcube_cXXX.fits`` and calls ``gta.load_xml(roi_final)`` so ``galdiff``, ``isodiff``, and all background sources remain fixed at their full-mission Step 04 best-fit values (never reset to catalog default ``1.0``), optionally pruning bulky per-chunk FITS cubes once ``chunk_result.json`` succeeds;
+   - ``07_photons`` feeds ``roi_final_00.xml`` directly into ``gtdiffrsp`` / ``gtsrcprob`` to export high-energy photon tables and zoomed ``gtbin`` ``CMAP`` images.
 
-How ``target_state.json`` Connects Steps
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+How ``target_state.json`` & Shared Workspaces Connect Steps
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Each target maintains a persistent state file ``<output_dir>/lat/<target_id>/target_state.json`` (``TargetState``, ``schema_version = 1``) protected by a per-target exclusive POSIX ``flock`` (``.lat.lock``):
+Each target maintains ``<output_dir>/lat/<target_id>/target_state.json`` (``TargetState``, ``schema_version = 1``) protected by a per-target exclusive POSIX ``flock`` (``.lat.lock``):
 
-- **What ``01_baseline`` passes downstream**:
-  ``01_baseline`` saves **only** ``state.added_sources`` (the new background field sources found outside ``exclude_target_radius_deg``). Its initial ``100 MeV`` fit parameters and catalog coordinates are *not* forced onto downstream steps; every subsequent step initializes a fresh ``GTAnalysis`` workspace via ``setup(overwrite=True)`` and injects ``state.added_sources`` via ``model.sources`` in ``config.yaml``.
+- **Shared workspace registry (``state.workspaces``)**:
+  Records the exact directory, event selection (``evclass``, ``evtype``/``psf_evtypes``, ``energy_min_mev``, ``energy_max_mev``, ``pixel_size_deg``), and saved ROI artifact paths (``roi_baseline``, ``roi_localized``, ``roi_final``) for ``workspaces["fullband"]`` and ``workspaces["psf_primary"]``. Downstream steps verify selection compatibility before reusing a workspace (or accept explicit external overrides via ``--roi-dir`` / ``--roi-name`` / ``--roi-xml``). Setting ``[lat].reuse_workspaces = false`` (or ``--no-reuse-workspaces``) restores isolated per-step directories for debugging.
 - **How ``active_position`` and ``active_morphology`` evolve**:
 
   - ``02_localize`` writes ``state.localization``. ``TargetState.active_position()`` adopts the ``02_localize`` primary centroid **only** when both ``fit_success`` and ``fit_inbounds`` are ``True``; otherwise it falls back to ``initial_position``.
   - ``03_extension`` calls ``state.active_position(include_extension=False)`` so a previous extension fit never feeds back into a re-run of ``03_extension``. It writes ``state.morphology`` (setting ``is_extended = True`` only when ``ts_ext >= ts_ext_threshold`` and ``ext > 0``).
-  - ``04_spectrum``, ``05_tsmap``, ``06_lightcurve``, and ``07_photons`` call ``state.active_position(include_extension=True)``; Steps ``04_spectrum`` through ``06_lightcurve`` also call ``state.active_morphology()`` and apply any confirmed position/extension update via ``gta.set_source_morphology(...)``.
-- **What ``04_spectrum`` owns**:
-  ``04_spectrum`` writes ``state.spectrum`` (the authoritative broadband ``spectrum_type``, ``spectral_pars``, ``curvature``, ``evclass``/``evtype``, and file pointers to ``roi_final.xml`` and ``sed.json``). Steps ``05_tsmap`` and ``06_lightcurve`` restore this broadband spectrum onto the target via :func:`~fermi_dm_lst.lat.runtime.apply_saved_spectrum` before fitting, while ``07_photons`` resolves ``roi_final.xml`` (and checks ``evclass``/``evtype``) from ``state.spectrum`` and writes ``state.photons``.
+  - ``04_spectrum``, ``05_tsmap``, ``06_lightcurve``, and ``07_photons`` call ``state.active_position(include_extension=True)`` and ``state.active_morphology()``.
+- **Authoritative model handoff (``roi_final``)**:
+  ``04_spectrum`` writes ``roi_fullband/roi_final.{fits,npy,_00.xml}`` and records its paths in both ``state.spectrum`` and ``state.workspaces["fullband"]``. Steps ``05_tsmap``, ``06_lightcurve``, and ``07_photons`` all resolve this single authoritative model by default (and allow overriding via ``--roi-xml`` or ``input_roi_xml``).
 
 Part 1 — Configuration Reference (``configs/lat.toml``)
 -------------------------------------------------------
@@ -132,6 +160,12 @@ Before running any step, :meth:`~fermi_dm_lst.lat.config.LatWorkflowConfig.valid
    * - ``overwrite`` / ``make_plots``
      - ``false`` / ``true``
      - Global step cache bypass flag and plotting preference.
+   * - ``reuse_workspaces``
+     - ``true``
+     - Share Fermitools data cubes across compatible steps (``roi_fullband/`` for ``01 -> 04 -> 05``; ``roi_psf_gt1gev/`` for ``02 -> 03``). Override via ``--no-reuse-workspaces``.
+   * - ``skip_gtmktime``
+     - ``false``
+     - Emit ``selection.filter: null`` in ``fermipy`` configs to skip redundant per-component ``gtmktime`` passes when Stage 1 ``ev_gti.fits`` already applies the exact GTI filter (saves substantial runtime in ``06_lightcurve``).
    * - ``extra_fermipy``
      - ``{}``
      - Optional free-form mapping recursively merged onto generated ``fermipy`` ``config.yaml`` dictionaries.
@@ -237,6 +271,9 @@ Before running any step, :meth:`~fermi_dm_lst.lat.config.LatWorkflowConfig.valid
    * - ``run_full_band_check``
      - ``false``
      - Optional diagnostic repeat of the extension test over the full ``100 MeV - 1 TeV`` band.
+   * - ``input_roi_dir`` / ``input_roi_name``
+     - ``None`` / ``"roi_localized"``
+     - Optional explicit shared PSF workspace directory and saved ROI stem loaded via ``gta.load_roi()`` (overridable via ``--roi-dir`` / ``--roi-name``; defaults to ``roi_psf_gt1gev/roi_localized`` when ``reuse_workspaces = true``).
 
 ``[lat.spectrum]`` — Broadband Spectrum, Curvature & SED
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -263,6 +300,9 @@ Before running any step, :meth:`~fermi_dm_lst.lat.config.LatWorkflowConfig.valid
    * - ``sed_bin_index`` / ``sed_use_local_index`` / ``sed_ul_ts_threshold``
      - ``2.0`` / ``true`` / ``4.0``
      - Local power-law spectral slope inside each SED bin (inherited from the global model when ``sed_use_local_index = true``), and ``TS < 4.0`` (:math:`2\sigma`) threshold for reporting 95% upper limits in ``sed.json`` / ``sed.fits``.
+   * - ``input_roi_dir`` / ``input_roi_name``
+     - ``None`` / ``"roi_baseline"``
+     - Optional explicit full-band workspace directory and saved ROI stem loaded via ``gta.load_roi()`` (overridable via ``--roi-dir`` / ``--roi-name``; defaults to ``roi_fullband/roi_baseline`` when ``reuse_workspaces = true``).
 
 ``[lat.tsmap]`` — Residual & Target-Excluded TS Maps
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -286,6 +326,9 @@ Before running any step, :meth:`~fermi_dm_lst.lat.config.LatWorkflowConfig.valid
    * - ``max_kernel_radius_deg``
      - ``3.0``
      - Maximum PSF convolution radius (deg) used by ``gta.tsmap`` for fast spatial likelihood evaluation.
+   * - ``input_roi_dir`` / ``input_roi_name`` / ``input_roi_xml``
+     - ``None`` / ``"roi_final"`` / ``None``
+     - Optional explicit shared workspace directory, saved ROI stem, or Fermitools XML override (overridable via ``--roi-dir`` / ``--roi-name`` / ``--roi-xml``; defaults to reloading ``roi_fullband/roi_final`` directly with zero refitting).
 
 ``[lat.lightcurve]`` — Semi-Annual Light Curves & Variability
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -305,13 +348,19 @@ Before running any step, :meth:`~fermi_dm_lst.lat.config.LatWorkflowConfig.valid
      - Counts-cube settings per time chunk.
    * - ``free_neighbor_radius_deg`` / ``free_neighbor_min_ts``
      - ``3.0`` / ``25.0``
-     - Only bright nearby neighbors (``TS >= 25.0`` within ``3.0°``) have normalizations freed inside short 6-month chunks; diffuse components remain fixed to prevent fit degeneracies in photon-starved bins.
+     - Only bright nearby neighbors (``TS >= 25.0`` within ``3.0°``) have normalizations freed inside short 6-month chunks.
+   * - ``free_galdiff_norm`` / ``free_isodiff_norm``
+     - ``false`` / ``false``
+     - Keep Galactic and isotropic diffuse backgrounds frozen at their loaded Step 04 ``roi_final`` best-fit values by default (set ``true`` or pass ``--free-galdiff`` / ``--free-isodiff`` to refit per bin).
    * - ``ul_ts_threshold`` / ``ul_confidence``
      - ``9.0`` / ``0.95``
      - Per-bin upper-limit threshold (``TS < 9.0``, :math:`3\sigma`) and profile-likelihood confidence level (``0.95``).
    * - ``systematic_error``
      - ``0.02``
      - Fractional systematic effective-area uncertainty (:math:`f_{\text{sys}} = 2\%`) folded into both ``TS_var`` and ``chi2_var`` following 2FGL.
+   * - ``cleanup_chunks`` / ``input_roi_xml``
+     - ``true`` / ``None``
+     - Remove bulky per-chunk FITS cubes/srcmaps once ``chunk_result.json`` succeeds (retain with ``--keep-chunks``); ``input_roi_xml`` (or ``--roi-xml``) overrides the Step 04 ``roi_final_00.xml`` loaded into every time bin via ``gta.load_xml()``.
 
 ``[lat.photons]`` — High-Energy Photon Probabilities & Counts Maps
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -332,6 +381,9 @@ Before running any step, :meth:`~fermi_dm_lst.lat.config.LatWorkflowConfig.valid
    * - ``cmap_energy_min_mev_list`` / ``cmap_width_deg`` / ``cmap_pixel_size_deg``
      - ``[10000.0, 30000.0, 100000.0]`` / ``2.0`` / ``0.05``
      - Thresholds (``> 10``, ``> 30``, ``> 100 GeV``) and geometry for zoomed ``gtbin`` ``CMAP`` counts maps overlaid in Stage 3 (``mwl``).
+   * - ``input_roi_xml``
+     - ``None``
+     - Optional explicit Fermitools ROI XML override (or CLI ``--roi-xml``); defaults to Step 04 ``roi_fullband/roi_final_00.xml``.
 
 Active ``lat.toml``
 ^^^^^^^^^^^^^^^^^^^
@@ -342,17 +394,18 @@ Active ``lat.toml``
 Part 2 — Step-by-Step Principles & Core Code
 --------------------------------------------
 
-Every Stage 2 step runs inside an isolated temporary ``PFILES`` context (``isolated_pfiles_env``) and calls ``gta.setup(overwrite=True)`` on a clean step directory so stale Fermitools parameter files or cached counts cubes never leak across targets or configurations.
+Every Stage 2 step runs inside an isolated temporary ``PFILES`` context (``isolated_pfiles_env``) so concurrent Fermitools runs never collide on parameter files. With ``reuse_workspaces = true`` (the default), ``01_baseline`` builds ``roi_fullband/`` once (reused via ``setup(overwrite=False)`` + ``load_roi()`` by ``04_spectrum`` and ``05_tsmap``), and ``02_localize`` builds ``roi_psf_gt1gev/`` once (reused via ``setup(overwrite=False)`` + ``load_roi()`` by ``03_extension``).
 
 Step 01 (``01_baseline``): Full-Band Baseline ROI & New-Source Search
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Scientific Goal & Physics Choices**:
-Establish an uncontaminated ``FL16Y`` (or ``4FGL``) ROI background model over ``100 MeV - 1 TeV`` and discover uncataloged field sources (``sqrt(TS) >= 5.0``) missing from the reference catalog. Any candidate peak within ``exclude_target_radius_deg = 0.5°`` of the target is explicitly deleted via ``gta.delete_source`` so residual emission from an offset or extended target is never split off into a spurious companion before Steps 02–03.
+Establish an uncontaminated ``FL16Y`` (or ``4FGL``) ROI background model over ``100 MeV - 1 TeV`` inside the shared ``roi_fullband/`` workspace and discover uncataloged field sources (``sqrt(TS) >= 5.0``) missing from the reference catalog. Any candidate peak within ``exclude_target_radius_deg = 0.5°`` of the target is explicitly deleted via ``gta.delete_source`` so residual emission from an offset or extended target is never split off into a spurious companion before Steps 02–03.
 
 .. code-block:: python
 
    # Core GTAnalysis workflow from fermi_dm_lst.lat.steps.baseline.run_baseline
+   # Runs inside shared roi_fullband/ workspace (when reuse_workspaces=True)
    gta = GTAnalysis(str(yaml_path), logging={"verbosity": common.verbosity})
    gta.setup(overwrite=True)
    gta.optimize()
@@ -370,29 +423,28 @@ Establish an uncontaminated ``FL16Y`` (or ``4FGL``) ROI background model over ``
        sqrt_ts_threshold=5.0,
        min_separation=0.5,
        max_iter=5,
-       make_plots=False,
    )
    for cand in [n for n in _roi_source_names(gta) if n not in existing_names]:
        if angular_separation_deg(target_ra, target_dec, cand_ra, cand_dec) <= 0.5:
            gta.delete_source(cand)      # protect target core from splitting
        else:
-           gta.free_source(cand, free=True, pars=(None if cand_ts >= 25.0 else ["norm"]))
+           gta.free_source(cand, free=True, pars=(None if cand_ts >= 25.0 else "norm"))
    fit_result = fit_roi(gta, optimizer=common.optimizer, min_fit_quality=2, retries=3)
    gta.write_roi("roi_baseline", make_plots=False)
 
 **Key Output Artifacts**:
-``01_baseline/baseline.json``, ``new_sources.json``, ``roi_baseline.fits``, ``roi_baseline.xml`` (or ``roi_baseline_00.xml``), ``config.yaml``, and ``state.added_sources`` in ``target_state.json``.
+``01_baseline/baseline.json``, ``01_baseline/new_sources.json``, shared ``roi_fullband/roi_baseline.{fits,npy,_00.xml}``, ``roi_fullband/config.yaml``, and ``state.added_sources`` / ``state.workspaces["fullband"]`` in ``target_state.json``.
 
 Step 02 (``02_localize``): Joint-PSF Target Localization & ``>10 GeV`` Check
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Scientific Goal & Physics Choices**:
-Relocalize the target using a 4-component joint likelihood over Pass 8 ``PSF0-3`` quartiles (``evtype = [4, 8, 16, 32]``), each paired with its dedicated isotropic template (``iso_P8R3_SOURCE_V3_PSF{0..3}_v1.txt``). Restricting the primary fit to ``1 GeV - 1 TeV`` at ``0.05°/pix`` minimizes broad low-energy PSF wings and Galactic diffuse systematics. When ``compare_high_energy = true``, an independent ``> 10 GeV`` fit at ``0.025°/pix`` quantifies whether high-energy photons migrate toward nearby multi-wavelength counterparts.
+Relocalize the target inside the shared ``roi_psf_gt1gev/`` workspace using a 4-component joint likelihood over Pass 8 ``PSF0-3`` quartiles (``evtype = [4, 8, 16, 32]``), each paired with its dedicated isotropic template (``iso_P8R3_SOURCE_V3_PSF{0..3}_v1.txt``). Restricting the primary fit to ``1 GeV - 1 TeV`` at ``0.05°/pix`` minimizes broad low-energy PSF wings and Galactic diffuse systematics. Immediately before ``gta.localize()``, the target is re-registered via ``set_source_morphology(..., use_pylike=True)`` to work around a ``Fermitools 2.5.1`` + ``fermipy 1.4.2`` bug where FITS-loaded sparse ``SourceMap`` objects ignore ``setSourceMapImage()`` during the 7×7 grid scan. When ``compare_high_energy = true``, an independent ``> 10 GeV`` fit at ``0.025°/pix`` runs in ``roi_psf_gt10gev/``.
 
 .. code-block:: python
 
    # Core GTAnalysis workflow from fermi_dm_lst.lat.steps.localize._run_single_localize
-   # config.yaml defines 4 components: evtype in [4, 8, 16, 32] with PSF0..3 isodiff files
+   # config.yaml in roi_psf_gt1gev/ defines 4 components: evtype in [4, 8, 16, 32]
    gta = GTAnalysis(str(yaml_path), logging={"verbosity": common.verbosity})
    gta.setup(overwrite=True)
    gta.optimize()
@@ -403,6 +455,11 @@ Relocalize the target using a 4-component joint likelihood over Pass 8 ``PSF0-3`
    gta.free_source(source_name, free=True)
    prefit_result = fit_roi(gta, optimizer=common.optimizer, min_fit_quality=2, retries=3)
 
+   # Re-register target in memory (use_pylike=True) before 7x7 scan (Fermitools 2.5.1 workaround)
+   gta.set_source_morphology(
+       canonical_name, spatial_model="PointSource",
+       spatial_pars={"ra": cur_ra, "dec": cur_dec}, use_pylike=True,
+   )
    localize_raw = gta.localize(
        source_name,
        dtheta_max=0.5,
@@ -416,32 +473,21 @@ Relocalize the target using a 4-component joint likelihood over Pass 8 ``PSF0-3`
    gta.write_roi("roi_localized", make_plots=False)
 
 **Key Output Artifacts**:
-``02_localize/localization.json`` (primary & high-energy positions, ``pos_r68``/``pos_r95``/``pos_r99``, error ellipse ``pos_err_semimajor``/``semiminor``/``pos_angle``, and offsets ``vs_target_config`` / ``vs_preloc`` / ``vs_high_energy``), ``psf_gt1gev/roi_localized.{fits,xml}``, ``gt10gev/roi_localized.{fits,xml}``, and ``state.localization`` in ``target_state.json``.
+``02_localize/localization.json`` (primary & high-energy positions, ``pos_r68``/``pos_r95``/``pos_r99``, error ellipse ``pos_err_semimajor``/``semiminor``/``pos_angle``, and offsets ``vs_target_config`` / ``vs_preloc`` / ``vs_high_energy``), shared ``roi_psf_gt1gev/roi_localized.{fits,npy,_00..03.xml}``, optional ``roi_psf_gt10gev/roi_localized.{fits,npy,_00..03.xml}``, and ``state.localization`` / ``state.workspaces["psf_primary"]`` in ``target_state.json``.
 
 Step 03 (``03_extension``): Joint-PSF Spatial Extension Testing
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Scientific Goal & Physics Choices**:
-Test whether the target exhibits resolved angular extension—a classic signature of nearby Galactic DM subhalos—against the point-source null hypothesis using the same ``PSF0-3`` joint likelihood above ``1 GeV``. The step always initializes from ``state.active_position(include_extension=False)`` as a ``PointSource``, profiles ``RadialGaussian`` and ``RadialDisk`` across 21 widths (``0.01° - 1.0°``) with ``update=False`` so both templates are judged against the identical point-source baseline, and confirms extension only when :math:`\mathrm{TS}_{\mathrm{ext}} \ge 16.0` (``~4σ``) and ``ext > 0``.
+Test whether the target exhibits resolved angular extension—a classic signature of nearby Galactic DM subhalos—against the point-source null hypothesis by directly reusing the ``roi_psf_gt1gev/`` workspace from Step 02 (via ``setup(overwrite=False)`` + ``load_roi("roi_localized")``, eliminating redundant 4-PSF cube generation and pre-fitting). The step profiles ``RadialGaussian`` and ``RadialDisk`` across 21 widths (``0.01° - 1.0°``) with ``update=False`` and confirms extension only when :math:`\mathrm{TS}_{\mathrm{ext}} \ge 16.0` (``~4σ``) and ``ext > 0``. External workspaces can be injected via ``--roi-dir`` / ``--roi-name``.
 
 .. code-block:: python
 
    # Core GTAnalysis workflow from fermi_dm_lst.lat.steps.extension._run_extension_band
-   gta = GTAnalysis(str(yaml_path), logging={"verbosity": common.verbosity})
-   gta.setup(overwrite=True)
-   gta.set_source_morphology(
-       canonical_name,
-       spatial_model="PointSource",
-       spatial_pars={"ra": active_ra_deg, "dec": active_dec_deg},
-       update_source=True,
-   )
-   gta.optimize()
-   gta.free_sources(free=False)
-   free_if_present(gta, "galdiff", free=True, pars=["Prefactor"])
-   free_if_present(gta, "isodiff", free=True, pars=["Normalization"])
-   gta.free_sources(free=True, distance=3.0, minmax_ts=[9.0, None], pars="norm", exclude=["galdiff", "isodiff"])
-   gta.free_source(source_name, free=True)
-   prefit_result = fit_roi(gta, optimizer=common.optimizer, min_fit_quality=2, retries=3)
+   # Default shared-workspace fast path (reusing roi_psf_gt1gev/roi_localized.npy from Step 02):
+   gta = GTAnalysis(str(workspace_yaml_path), logging={"verbosity": common.verbosity})
+   gta.setup(overwrite=False)
+   gta.load_roi(str(reuse_roi_path))
 
    for spatial_model in ("RadialGaussian", "RadialDisk"):
        ext_raw = gta.extension(
@@ -452,26 +498,27 @@ Test whether the target exhibits resolved angular extension—a classic signatur
            free_background=False,
            update=False,
            write_fits=True, write_npy=True, make_plots=False, make_tsmap=False,
-           outfile=f"ext_{spatial_model.lower()}",
+           outfile=str(primary_out_dir / f"ext_{spatial_model.lower()}"),
        )
 
 **Key Output Artifacts**:
-``03_extension/extension.json``, ``gt1gev/ext_radialgaussian.{fits,npy}``, ``gt1gev/ext_radialdisk.{fits,npy}``, optional ``full_band/`` outputs, and ``state.morphology`` in ``target_state.json``.
+``03_extension/extension.json``, ``03_extension/gt1gev/ext_radialgaussian.{fits,npy}``, ``03_extension/gt1gev/ext_radialdisk.{fits,npy}``, optional ``full_band/`` outputs, and ``state.morphology`` in ``target_state.json``.
 
 Step 04 (``04_spectrum``): Broadband Spectrum, Curvature & SED
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Scientific Goal & Physics Choices**:
-Produce the authoritative ``100 MeV - 1 TeV`` spectral model, curvature significance tests, uncertainty ``bowtie``, and binned SED for downstream diagnostics and Stage 4 LST simulations. Because ``gta.sed()`` requires SED edges to align with ``gta.log_energies`` (8 bins/decade), ``compute_aligned_loge_bins`` subsamples ``gta.log_energies`` by integer stride (stride 4 for 2 SED bins/decade).
+Produce the authoritative ``100 MeV - 1 TeV`` ROI model (``roi_final``), spectral curvature tests, uncertainty ``bowtie``, and binned SED for all downstream diagnostics (Steps 05–07) and Stage 4 LST simulations. With ``reuse_workspaces = true``, Step 04 reloads ``roi_fullband/roi_baseline`` via ``setup(overwrite=False)`` + ``load_roi("roi_baseline")``, updates only the target's refined position/morphology via ``set_source_morphology(..., update_source=True)`` (recomputing a single source map HDU while keeping all background source maps intact), runs the broadband fit, extracts the SED into ``04_spectrum/``, and writes ``roi_fullband/roi_final.{fits,npy,_00.xml}``.
 
 .. code-block:: python
 
    # Core GTAnalysis workflow from fermi_dm_lst.lat.steps.spectrum.run_spectrum
-   gta = GTAnalysis(str(yaml_path), logging={"verbosity": common.verbosity})
-   gta.setup(overwrite=True)
-   # Apply active_position(include_extension=True) & active_morphology() if changed:
+   # Default shared-workspace fast path (reusing roi_fullband/roi_baseline.npy from Step 01):
+   gta = GTAnalysis(str(workspace_yaml_path), logging={"verbosity": common.verbosity})
+   gta.setup(overwrite=False)
+   gta.load_roi(str(reuse_roi_path))
+   # Update target position/morphology only (recomputes target HDU in srcmap_00.fits):
    gta.set_source_morphology(canonical_name, spatial_model=target_spatial_model, spatial_pars=spatial_pars, update_source=True)
-   gta.optimize()
    gta.free_sources(free=False)
    free_if_present(gta, "galdiff", free=True, pars=["Prefactor"])
    free_if_present(gta, "isodiff", free=True, pars=["Normalization"])
@@ -485,53 +532,52 @@ Produce the authoritative ``100 MeV - 1 TeV`` spectral model, curvature signific
    sed_raw = gta.sed(
        source_name, loge_bins=loge_bins, bin_index=2.0,
        use_local_index=True, ul_ts_threshold=4.0,
-       write_fits=True, write_npy=True, make_plots=False, outfile="sed",
+       write_fits=True, write_npy=True, make_plots=False, outfile=str(step_dir / "sed"),
    )
    bowtie_output = sed_raw.get("model_flux") or gta.bowtie(source_name)
    gta.write_roi("roi_final", make_plots=False)
 
 **Key Output Artifacts**:
-``04_spectrum/spectrum.json``, ``sed.json``, ``sed.fits``, ``sed.npy``, ``model_comparison.json``, ``roi_final.fits``, ``roi_final.xml`` (or ``roi_final_00.xml``), and ``state.spectrum`` in ``target_state.json``.
+``04_spectrum/spectrum.json``, ``04_spectrum/sed.{json,fits,npy}``, ``04_spectrum/model_comparison.json``, shared ``roi_fullband/roi_final.{fits,npy,_00.xml}``, and ``state.spectrum`` / ``state.workspaces["fullband"]`` in ``target_state.json``.
 
 Step 05 (``05_tsmap``): Residual & Multi-Index Target TS Maps
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Scientific Goal & Physics Choices**:
-Verify ROI completeness via a full-model residual TS map (``exclude=None``) and visualize the target's spatial significance across five fixed test spectral indices (``1.6, 1.8, 2.0, 2.2, 2.4``) with the target excluded (``exclude=[source_name]``). Step 04's broadband spectral parameters are applied first via ``apply_saved_spectrum`` so all surrounding-source normalizations and target assumptions remain consistent.
+Verify ROI completeness via a full-model residual TS map (``exclude=None``) and visualize the target's spatial significance across five fixed test spectral indices (``1.6, 1.8, 2.0, 2.2, 2.4``) with the target excluded (``exclude=[source_name]``). By default, Step 05 reloads ``roi_fullband/roi_final`` directly via ``setup(overwrite=False)`` + ``load_roi("roi_final")``—requiring zero duplicate cube generation and zero refitting, and guaranteeing exact model identity with Step 04. External workspaces or XML models may be injected via ``--roi-dir`` / ``--roi-name`` / ``--roi-xml``.
 
 .. code-block:: python
 
    # Core GTAnalysis workflow from fermi_dm_lst.lat.steps.tsmap.run_tsmap
-   gta = GTAnalysis(str(yaml_path), logging={"verbosity": common.verbosity})
-   gta.setup(overwrite=True)
-   gta.set_source_morphology(...)                 # match active_position & active_morphology
-   apply_saved_spectrum(gta, source_name, state)  # lock in Step 04 spectral shape/pars
-   gta.optimize()
-   # Free galdiff/isodiff + neighbors (5 deg, TS>=9 norm / TS>=25 shape) + target, then pre-fit:
-   fit_result = fit_roi(gta, optimizer=common.optimizer, min_fit_quality=2, retries=3)
+   # Default shared-workspace fast path (reusing roi_fullband/roi_final.npy from Step 04):
+   gta = GTAnalysis(str(workspace_yaml_path), logging={"verbosity": common.verbosity})
+   gta.setup(overwrite=False)
+   gta.load_roi(str(reuse_roi_path))
 
    residual_raw = gta.tsmap(
        prefix="residual_idx2.0",
        model={"Index": 2.0, "SpatialModel": "PointSource"},
        exclude=None, max_kernel_radius=3.0, write_fits=True, write_npy=True, make_plots=False,
+       outfile=str(step_dir / "residual_idx2.0_tsmap.fits"),
    )
    for index in (1.6, 1.8, 2.0, 2.2, 2.4):
        target_raw = gta.tsmap(
            prefix=f"target_idx{repr(float(index))}",
            model={"Index": float(index), "SpatialModel": "PointSource"},
            exclude=[source_name], max_kernel_radius=3.0, write_fits=True, write_npy=True, make_plots=False,
+           outfile=str(step_dir / f"target_idx{repr(float(index))}_tsmap.fits"),
        )
 
 **Key Output Artifacts**:
-``05_tsmap/tsmap.json``, ``residual_idx2.0_*.{fits,npy}``, ``target_idx*_*.{fits,npy}``, and ``state.tsmap`` in ``target_state.json``.
+``05_tsmap/tsmap.json``, ``05_tsmap/residual_idx2.0_tsmap.{fits,npy}``, ``05_tsmap/target_idx*_tsmap.{fits,npy}``, and ``state.tsmap`` in ``target_state.json``.
 
 Step 06 (``06_lightcurve``): Chunked Light Curves & Variability Tests
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Scientific Goal & Physics Choices**:
-Detect blazar-like flaring (such as the ``FL16Y J1547.1-0441`` control) vs. steady DM subhalo emission across ``> 100 MeV``, ``> 1 GeV``, and ``> 10 GeV`` bands. Rather than rebuilding livetime cubes inside ``fermipy``, each time bin reuses the exact semi-annual ``ltcube_cXXX.fits`` precomputed in Stage 1 and is evaluated in parallel (``spawn`` multiprocessing). Both ``galdiff`` and ``isodiff`` are kept frozen (``free_background=False``, matching ``fermipy.lightcurve``) because the Galactic and isotropic diffuse backgrounds are time-invariant and freeing both inside sparse 6-month ``> 10 GeV`` bins degrades fit convergence; only bright nearby neighbors (``TS >= 25.0`` within ``3.0°``) have normalizations freed.
+Detect blazar-like flaring (such as the ``FL16Y J1547.1-0441`` control) vs. steady DM subhalo emission across ``> 100 MeV``, ``> 1 GeV``, and ``> 10 GeV`` bands. Rather than rebuilding livetime cubes inside ``fermipy``, each time bin reuses the exact semi-annual ``ltcube_cXXX.fits`` precomputed in Stage 1 and is evaluated in parallel (``spawn`` multiprocessing). After ``gta.setup(overwrite=True)``, each chunk immediately calls ``gta.load_xml(xml_stem_for_load_xml(roi_final_xml))`` (defaulting to Step 04's ``roi_fullband/roi_final_00.xml``, overridable via ``--roi-xml``) so ``galdiff``, ``isodiff``, all background sources, and the target spectrum are synchronized to the authoritative 18.3-year fit before freezing diffuse backgrounds (overridable via ``--free-galdiff`` / ``--free-isodiff``). Without ``load_xml``, freezing diffuse components leaves ``galdiff`` and ``isodiff`` stuck at catalog default ``1.0``, which can bias low-energy ``> 100 MeV`` chunk fluxes and inflate ``TS_var`` whenever the true ROI diffuse normalizations depart from unity. Once ``chunk_result.json`` succeeds, bulky per-chunk FITS cubes/srcmaps are pruned automatically when ``cleanup_chunks = true`` (retain via ``--keep-chunks``).
 
-Upper limits are derived via ``_compute_confidence_upper_limits``: ``flux_ul95`` and ``eflux_ul95`` are always preserved, while non-95% ``ul_confidence`` levels are evaluated via ``fermipy.utils.get_parameter_limits`` on ``flux_scan`` / ``eflux_scan`` / ``dloglike_scan`` (falling back to ``gta.profile_norm(source_name)`` only when scans are absent). Two-level SHA-256 fingerprinting separates ``chunk_fingerprint`` from ``summary_fingerprint``: ``ul_ts_threshold`` and ``systematic_error`` are excluded from ``chunk_fingerprint`` (and ``shared_model_inputs``) so threshold or systematic tweaks re-aggregate ``lightcurve.json`` / ``lightcurve.csv`` and ``lightcurve_summary.json`` immediately without refitting chunks.
+Upper limits are derived via ``_compute_confidence_upper_limits``: ``flux_ul95`` and ``eflux_ul95`` are always preserved, while non-95% ``ul_confidence`` levels are evaluated via ``fermipy.utils.get_parameter_limits`` on ``flux_scan`` / ``eflux_scan`` / ``dloglike_scan`` (falling back to ``gta.profile_norm(source_name)`` only when scans are absent). Two-level SHA-256 fingerprinting separates ``chunk_fingerprint`` from ``summary_fingerprint``: ``ul_ts_threshold`` and ``systematic_error`` are excluded from ``chunk_fingerprint`` (and ``shared_model_inputs``) so threshold or systematic tweaks re-aggregate ``lightcurve.json`` / ``lightcurve.csv`` and ``lightcurve_summary.json`` immediately without refitting chunks, while updates to ``roi_final_00.xml`` automatically invalidate stale chunk caches.
 
 Two complementary variability indices are reported per band:
 
@@ -549,9 +595,10 @@ Two complementary variability indices are reported per band:
    # Executed per (band, chunk) using Stage 1's ltcube_cXXX.fits and [chunk.tstart_met, chunk.tend_met]
    gta = GTAnalysis(str(chunk_yaml_path), logging={"verbosity": verbosity})
    gta.setup(overwrite=True)
-   apply_saved_spectrum(gta, source_name, spectrum_state)
-   # Keep time-invariant diffuse backgrounds (galdiff/isodiff) frozen (free_background=False)
+   # Synchronize full Step 04 ROI model (galdiff, isodiff, background sources, and target):
+   gta.load_xml(xml_stem_for_load_xml(roi_final_xml))
    gta.free_sources(free=False)
+   # Optional diffuse freeing (--free-galdiff / --free-isodiff); frozen at Step 04 values by default
    gta.free_sources(free=True, distance=3.0, minmax_ts=[25.0, None], pars="norm",
                     exclude=["galdiff", "isodiff", source_name, canonical_name])
 
@@ -560,8 +607,8 @@ Two complementary variability indices are reported per band:
    const_fit = fit_roi(gta, optimizer=optimizer, min_fit_quality=min_fit_quality, retries=retries)
    loglike_const = const_fit["loglike"]
 
-   # 2. Free-norm bin fit + profile upper limits (preserving flux_ul95/eflux_ul95):
-   gta.free_source(source_name, free=True, pars=["norm"])
+   # 2. Free-norm bin fit (string alias pars="norm" frees PowerLaw Prefactor and LogParabola norm!):
+   gta.free_source(source_name, free=True, pars="norm")
    free_fit = fit_roi(gta, optimizer=optimizer, min_fit_quality=min_fit_quality, retries=retries)
    flux_ul, eflux_ul, flux_ul95, eflux_ul95 = _compute_confidence_upper_limits(
        gta, source_name=source_name, target_source=updated_source, ul_confidence=ul_confidence
@@ -569,7 +616,7 @@ Two complementary variability indices are reported per band:
    # Aggregate across chunks -> compute_ts_var(...) & compute_chi2_var(...)
 
 **Key Output Artifacts**:
-``06_lightcurve/lightcurve_summary.json``, per-band ``band_<tag>/lightcurve.json`` and ``lightcurve.csv``, per-chunk ``band_<tag>/chunks/<chunk_id>/chunk_result.json``, and ``state.lightcurve`` in ``target_state.json``.
+``06_lightcurve/lightcurve_summary.json``, per-band ``band_<tag>/lightcurve.json`` and ``lightcurve.csv``, per-chunk ``band_<tag>/chunks/<chunk_id>/chunk_result.json`` (with intermediate FITS pruned when ``cleanup_chunks = true``), and ``state.lightcurve`` in ``target_state.json``.
 
 Step 07 (``07_photons``): High-Energy Photon Probabilities & Counts Maps
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -654,8 +701,8 @@ To preserve strict dual-environment decoupling (``fermi`` conda env for Stage 2 
      - ``07_photons/high_energy_photons.json``
      - High-energy (``>= 10 GeV``) photon list within ``1.0°`` (and companion ``high_energy_photons.csv`` / ``photons_summary.json``) with arrival coordinates, energies, angular separations, decoded Pass 8 event flags, target association probabilities :math:`P_{\mathrm{src}}`, and paths to zoomed ``TAN``-projected ``cmap_<tag>.fits`` maps.
    * - **Stage 4 (``lst``)**
-     - ``04_spectrum/roi_final.xml``
-     - Authoritative broadband ``gtlike`` XML model containing the target's final spatial and spectral parameterization plus all modeled ROI background sources.
+     - ``roi_fullband/roi_final_00.xml``
+     - Authoritative broadband ``gtlike`` XML model (located in shared ``roi_fullband/`` when ``reuse_workspaces = true``, or ``04_spectrum/`` otherwise) containing the target's final spatial and spectral parameterization plus all fitted ROI background sources and diffuse models.
    * - **Stage 4 (``lst``)**
      - ``04_spectrum/sed.json``
      - JSON SED payload containing ``spectrum_type``, ``spectral_pars``, ``loge_bins``, per-bin ``flux`` / ``eflux`` / ``dnde`` / ``e2dnde`` with asymmetric errors, 95% upper limits (``*_ul95``), likelihood scans (``norm_scan``, ``dloglike_scan``), and the ``bowtie`` confidence band.

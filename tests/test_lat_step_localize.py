@@ -394,9 +394,10 @@ def test_run_localize_happy_path_with_high_energy(
     assert result["status"] == "completed"
     assert len(instances) == 2
 
-    step_dir = config.base.paths.output_dir / "lat" / "T1" / "02_localize"
-    primary_yaml = step_dir / "psf_gt1gev" / "config.yaml"
-    he_yaml = step_dir / "gt10gev" / "config.yaml"
+    target_lat_dir = config.base.paths.output_dir / "lat" / "T1"
+    step_dir = target_lat_dir / "02_localize"
+    primary_yaml = target_lat_dir / "roi_psf_gt1gev" / "config.yaml"
+    he_yaml = target_lat_dir / "roi_psf_gt10gev" / "config.yaml"
     assert primary_yaml.is_file()
     assert he_yaml.is_file()
 

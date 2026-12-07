@@ -32,7 +32,13 @@ from fermi_dm_lst.lat.state import (
     save_target_state,
     step_dir_for,
 )
-from fermi_dm_lst.lat.steps._common import load_stage1_inputs, record_step_failure
+from fermi_dm_lst.lat.steps._common import (
+    load_stage1_inputs,
+    record_step_failure,
+    resolve_roi_load_path,
+    workspace_matches_selection,
+    xml_stem_for_load_xml,
+)
 
 STEP_NAME = "05_tsmap"
 
@@ -281,12 +287,9 @@ def run_tsmap(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, Any]
     target_dir = lat_target_dir_for(output_dir, target.id)
     step_dir = step_dir_for(output_dir, target.id, STEP_NAME)
     result_path = step_dir / "tsmap.json"
-    yaml_path = step_dir / "config.yaml"
 
     with exclusive_lock(target_dir / ".lat.lock"):
-        cached = is_step_completed(
-            result_path, overwrite=common.overwrite, required_files=(yaml_path,)
-        )
+        cached = is_step_completed(result_path, overwrite=common.overwrite)
         if cached is not None and _advertised_outputs_exist(
             cached,
             expected_target_indices=tsmap_cfg.target_indices,
@@ -304,142 +307,212 @@ def run_tsmap(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, Any]
             active_ra_deg, active_dec_deg = state.active_position(include_extension=True)
             active_morphology = state.active_morphology()
 
-            fermipy_config = build_fermipy_config(
-                common=common,
-                evfile=stage1.evfile,
-                scfile=stage1.scfile,
-                ltcube=stage1.ltcube,
-                output_dir=step_dir,
-                ra_deg=active_ra_deg,
-                dec_deg=active_dec_deg,
-                tmin=stage1.tmin_met,
-                tmax=stage1.tmax_met,
-                energy_min_mev=tsmap_cfg.energy_min_mev,
-                energy_max_mev=tsmap_cfg.energy_max_mev,
-                zmax_deg=config.base.fermi.zmax_deg,
-                gtmktime_filter=config.base.fermi.gtmktime_filter,
-                roi_width_deg=config.resolve_roi_width_deg(target),
-                evclass=tsmap_cfg.evclass,
-                galdiff_path=diffuse.galdiff,
-                isodiff_path=diffuse.isodiff,
-                evtype=tsmap_cfg.evtype,
-                added_sources=state.added_sources,
-            )
-            write_fermipy_config(fermipy_config, yaml_path)
+            explicit_xml_path: Path | None = None
+            if tsmap_cfg.input_roi_xml is not None:
+                explicit_xml_path = Path(tsmap_cfg.input_roi_xml).expanduser().resolve()
+                if not explicit_xml_path.is_file():
+                    raise FileNotFoundError(
+                        f"Explicit tsmap input_roi_xml does not exist: {explicit_xml_path}"
+                    )
+
+            reuse_roi_path: Path | None = None
+            workspace_dir = step_dir
+            if tsmap_cfg.input_roi_dir is not None:
+                explicit_ws = Path(tsmap_cfg.input_roi_dir).expanduser().resolve()
+                explicit_yaml = explicit_ws / "config.yaml"
+                if not explicit_yaml.is_file():
+                    raise FileNotFoundError(
+                        f"Explicit tsmap input_roi_dir is missing config.yaml: {explicit_yaml}"
+                    )
+                reuse_roi_path = resolve_roi_load_path(explicit_ws, tsmap_cfg.input_roi_name)
+                if reuse_roi_path is None:
+                    raise FileNotFoundError(
+                        f"Saved ROI {tsmap_cfg.input_roi_name!r} not found in {explicit_ws}."
+                    )
+                workspace_dir = explicit_ws
+            elif common.reuse_workspaces:
+                recorded_fb = state.workspaces.get("fullband")
+                if workspace_matches_selection(
+                    recorded_fb,
+                    evclass=tsmap_cfg.evclass,
+                    evtype=tsmap_cfg.evtype,
+                    energy_min_mev=tsmap_cfg.energy_min_mev,
+                    energy_max_mev=tsmap_cfg.energy_max_mev,
+                    pixel_size_deg=common.pixel_size_deg,
+                ):
+                    candidate_ws = Path(str(recorded_fb["dir"]))
+                    candidate_roi = resolve_roi_load_path(candidate_ws, tsmap_cfg.input_roi_name)
+                    if candidate_roi is not None:
+                        workspace_dir = candidate_ws
+                        reuse_roi_path = candidate_roi
+
+            yaml_path = workspace_dir / "config.yaml"
+            if reuse_roi_path is None:
+                fermipy_config = build_fermipy_config(
+                    common=common,
+                    evfile=stage1.evfile,
+                    scfile=stage1.scfile,
+                    ltcube=stage1.ltcube,
+                    output_dir=workspace_dir,
+                    ra_deg=active_ra_deg,
+                    dec_deg=active_dec_deg,
+                    tmin=stage1.tmin_met,
+                    tmax=stage1.tmax_met,
+                    energy_min_mev=tsmap_cfg.energy_min_mev,
+                    energy_max_mev=tsmap_cfg.energy_max_mev,
+                    zmax_deg=config.base.fermi.zmax_deg,
+                    gtmktime_filter=config.base.fermi.gtmktime_filter,
+                    roi_width_deg=config.resolve_roi_width_deg(target),
+                    evclass=tsmap_cfg.evclass,
+                    galdiff_path=diffuse.galdiff,
+                    isodiff_path=diffuse.isodiff,
+                    evtype=tsmap_cfg.evtype,
+                    added_sources=state.added_sources,
+                )
+                write_fermipy_config(fermipy_config, yaml_path)
 
             from fermipy.gtanalysis import GTAnalysis
 
             residual_prefix = _residual_map_prefix(tsmap_cfg.residual_index)
             target_raw_by_prefix: list[tuple[str, float, Any]] = []
+            applied_spectrum: dict[str, Any] | None = None
 
             with isolated_pfiles_env("fermipy_tsmap"):
                 gta = GTAnalysis(str(yaml_path), logging={"verbosity": common.verbosity})
-                gta.setup(overwrite=True)
-
-                target_source = get_roi_source(gta, source_name)
-                canonical_name = str(source_field(target_source, "name") or source_name)
-                current_ra = source_field(target_source, "ra")
-                current_dec = source_field(target_source, "dec")
-                current_spatial = str(
-                    source_field(target_source, "SpatialModel")
-                    or source_field(target_source, "spatial_model")
-                    or "PointSource"
-                )
-                current_width = source_field(target_source, "SpatialWidth")
-                if current_width is None:
-                    current_width = source_field(target_source, "spatial_width")
-
-                target_is_extended = active_morphology.get("is_extended") is True
-                target_spatial_model = str(active_morphology.get("spatial_model") or "PointSource")
-                target_spatial_width = active_morphology.get("spatial_width")
-
-                position_mismatch = (
-                    not is_finite_number(current_ra)
-                    or not is_finite_number(current_dec)
-                    or angular_separation_deg(
-                        float(current_ra),
-                        float(current_dec),
-                        float(active_ra_deg),
-                        float(active_dec_deg),
-                    )
-                    > 1e-6
-                )
-                spatial_model_mismatch = current_spatial != target_spatial_model
-                width_mismatch = (
-                    target_is_extended
-                    and is_finite_number(target_spatial_width)
-                    and (
-                        not is_finite_number(current_width)
-                        or abs(float(current_width) - float(target_spatial_width)) > 1e-6
-                    )
-                )
-                if position_mismatch or spatial_model_mismatch or width_mismatch:
-                    spatial_pars: dict[str, Any] = {
-                        "ra": float(active_ra_deg),
-                        "dec": float(active_dec_deg),
+                if reuse_roi_path is not None and hasattr(gta, "load_roi"):
+                    gta.setup(overwrite=False)
+                    gta.load_roi(str(reuse_roi_path))
+                    if explicit_xml_path is not None and hasattr(gta, "load_xml"):
+                        gta.load_xml(xml_stem_for_load_xml(explicit_xml_path))
+                    fit_result: dict[str, Any] = {
+                        "reused_roi": str(reuse_roi_path),
+                        "loaded_xml": str(explicit_xml_path) if explicit_xml_path else None,
+                        "fit_success": True,
+                        "fit_status": 0,
+                        "fit_quality": common.min_fit_quality,
                     }
-                    if target_is_extended and is_finite_number(target_spatial_width):
-                        spatial_pars["SpatialWidth"] = float(target_spatial_width)
-                    gta.set_source_morphology(
-                        canonical_name,
-                        spatial_model=target_spatial_model,
-                        spatial_pars=spatial_pars,
-                        update_source=True,
+                else:
+                    gta.setup(overwrite=True)
+
+                    target_source = get_roi_source(gta, source_name)
+                    canonical_name = str(source_field(target_source, "name") or source_name)
+                    current_ra = source_field(target_source, "ra")
+                    current_dec = source_field(target_source, "dec")
+                    current_spatial = str(
+                        source_field(target_source, "SpatialModel")
+                        or source_field(target_source, "spatial_model")
+                        or "PointSource"
+                    )
+                    current_width = source_field(target_source, "SpatialWidth")
+                    if current_width is None:
+                        current_width = source_field(target_source, "spatial_width")
+
+                    target_is_extended = active_morphology.get("is_extended") is True
+                    target_spatial_model = str(
+                        active_morphology.get("spatial_model") or "PointSource"
+                    )
+                    target_spatial_width = active_morphology.get("spatial_width")
+
+                    position_mismatch = (
+                        not is_finite_number(current_ra)
+                        or not is_finite_number(current_dec)
+                        or angular_separation_deg(
+                            float(current_ra),
+                            float(current_dec),
+                            float(active_ra_deg),
+                            float(active_dec_deg),
+                        )
+                        > 1e-6
+                    )
+                    spatial_model_mismatch = current_spatial != target_spatial_model
+                    width_mismatch = (
+                        target_is_extended
+                        and is_finite_number(target_spatial_width)
+                        and (
+                            not is_finite_number(current_width)
+                            or abs(float(current_width) - float(target_spatial_width)) > 1e-6
+                        )
+                    )
+                    if position_mismatch or spatial_model_mismatch or width_mismatch:
+                        spatial_pars: dict[str, Any] = {
+                            "ra": float(active_ra_deg),
+                            "dec": float(active_dec_deg),
+                        }
+                        if target_is_extended and is_finite_number(target_spatial_width):
+                            spatial_pars["SpatialWidth"] = float(target_spatial_width)
+                        gta.set_source_morphology(
+                            canonical_name,
+                            spatial_model=target_spatial_model,
+                            spatial_pars=spatial_pars,
+                            update_source=True,
+                        )
+
+                    if explicit_xml_path is not None and hasattr(gta, "load_xml"):
+                        gta.load_xml(xml_stem_for_load_xml(explicit_xml_path))
+                    else:
+                        applied_spectrum = apply_saved_spectrum(gta, source_name, state)
+
+                    gta.optimize()
+                    gta.free_sources(free=False)
+                    free_if_present(gta, "galdiff", free=False)
+                    free_if_present(gta, "galdiff", free=True, pars=["Prefactor"])
+                    free_if_present(gta, "isodiff", free=False)
+                    free_if_present(gta, "isodiff", free=True, pars=["Normalization"])
+
+                    gta.free_sources(
+                        free=True,
+                        distance=spectrum.free_norm_radius_deg,
+                        minmax_ts=[spectrum.free_norm_min_ts, None],
+                        pars="norm",
+                        exclude=["galdiff", "isodiff"],
+                    )
+                    gta.free_sources(
+                        free=True,
+                        distance=spectrum.free_shape_radius_deg,
+                        minmax_ts=[spectrum.free_shape_min_ts, None],
+                        exclude=["galdiff", "isodiff"],
+                    )
+                    gta.free_source(source_name, free=True)
+
+                    fit_result = fit_roi(
+                        gta,
+                        optimizer=common.optimizer,
+                        min_fit_quality=common.min_fit_quality,
+                        retries=common.retries,
+                        context=f"TS map pre-fit for {source_name!r}",
                     )
 
-                applied_spectrum = apply_saved_spectrum(gta, source_name, state)
-
-                gta.optimize()
-                gta.free_sources(free=False)
-                free_if_present(gta, "galdiff", free=False)
-                free_if_present(gta, "galdiff", free=True, pars=["Prefactor"])
-                free_if_present(gta, "isodiff", free=False)
-                free_if_present(gta, "isodiff", free=True, pars=["Normalization"])
-
-                gta.free_sources(
-                    free=True,
-                    distance=spectrum.free_norm_radius_deg,
-                    minmax_ts=[spectrum.free_norm_min_ts, None],
-                    pars="norm",
-                    exclude=["galdiff", "isodiff"],
-                )
-                gta.free_sources(
-                    free=True,
-                    distance=spectrum.free_shape_radius_deg,
-                    minmax_ts=[spectrum.free_shape_min_ts, None],
-                    exclude=["galdiff", "isodiff"],
-                )
-                gta.free_source(source_name, free=True)
-
-                fit_result = fit_roi(
-                    gta,
-                    optimizer=common.optimizer,
-                    min_fit_quality=common.min_fit_quality,
-                    retries=common.retries,
-                    context=f"TS map pre-fit for {source_name!r}",
-                )
-
-                residual_raw = gta.tsmap(
-                    prefix=residual_prefix,
-                    model={"Index": float(tsmap_cfg.residual_index), "SpatialModel": "PointSource"},
-                    exclude=None,
-                    max_kernel_radius=tsmap_cfg.max_kernel_radius_deg,
-                    write_fits=True,
-                    write_npy=True,
-                    make_plots=False,
-                )
+                separate_output = step_dir.resolve() != workspace_dir.resolve()
+                residual_kwargs: dict[str, Any] = {
+                    "prefix": residual_prefix,
+                    "model": {
+                        "Index": float(tsmap_cfg.residual_index),
+                        "SpatialModel": "PointSource",
+                    },
+                    "exclude": None,
+                    "max_kernel_radius": tsmap_cfg.max_kernel_radius_deg,
+                    "write_fits": True,
+                    "write_npy": True,
+                    "make_plots": False,
+                }
+                if separate_output:
+                    residual_kwargs["outfile"] = str(step_dir / f"{residual_prefix}_tsmap.fits")
+                residual_raw = gta.tsmap(**residual_kwargs)
 
                 for index in tsmap_cfg.target_indices:
                     target_prefix = _target_map_prefix(index)
-                    target_raw = gta.tsmap(
-                        prefix=target_prefix,
-                        model={"Index": float(index), "SpatialModel": "PointSource"},
-                        exclude=[source_name],
-                        max_kernel_radius=tsmap_cfg.max_kernel_radius_deg,
-                        write_fits=True,
-                        write_npy=True,
-                        make_plots=False,
-                    )
+                    target_kwargs: dict[str, Any] = {
+                        "prefix": target_prefix,
+                        "model": {"Index": float(index), "SpatialModel": "PointSource"},
+                        "exclude": [source_name],
+                        "max_kernel_radius": tsmap_cfg.max_kernel_radius_deg,
+                        "write_fits": True,
+                        "write_npy": True,
+                        "make_plots": False,
+                    }
+                    if separate_output:
+                        target_kwargs["outfile"] = str(step_dir / f"{target_prefix}_tsmap.fits")
+                    target_raw = gta.tsmap(**target_kwargs)
                     target_raw_by_prefix.append((target_prefix, float(index), target_raw))
 
             residual_entry = _summarize_tsmap_output(
@@ -473,6 +546,9 @@ def run_tsmap(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, Any]
 
             outputs: dict[str, Any] = {
                 "dir": str(step_dir),
+                "workspace_dir": str(workspace_dir),
+                "reused_roi": str(reuse_roi_path) if reuse_roi_path is not None else None,
+                "loaded_xml": str(explicit_xml_path) if explicit_xml_path is not None else None,
                 "config_yaml": str(yaml_path),
                 "residual_tsmap_fits": residual_entry["fits"],
                 "residual_tsmap_npy": residual_entry["npy"],

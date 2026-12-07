@@ -34,6 +34,8 @@ from fermi_dm_lst.lat.steps._common import (
     energy_threshold_tag,
     load_stage1_inputs,
     record_step_failure,
+    resolve_roi_load_path,
+    workspace_matches_selection,
 )
 
 STEP_NAME = "03_extension"
@@ -175,15 +177,29 @@ def _run_extension_band(
     source_name: str,
     target_ra_deg: float,
     target_dec_deg: float,
+    *,
+    output_dir: Path | None = None,
+    reuse_roi_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Run one joint-PSF ``GTAnalysis.extension`` sequence inside isolated ``PFILES``."""
+    """Run one joint-PSF ``GTAnalysis.extension`` sequence inside isolated ``PFILES``.
+
+    When ``reuse_roi_path`` is supplied (e.g. ``roi_psf_gt1gev/roi_localized.npy`` from Step 02),
+    ``gta.setup(overwrite=False)`` + ``gta.load_roi(reuse_roi_path)`` reuses the existing 4-PSF
+    counts/exposure/source maps and fitted background model directly without regenerating cubes.
+    """
     from fermipy.gtanalysis import GTAnalysis
 
     common, extension = config.common, config.extension
+    target_out_dir = output_dir if output_dir is not None else yaml_path.parent
+    target_out_dir.mkdir(parents=True, exist_ok=True)
 
     with isolated_pfiles_env("fermipy_extension"):
         gta = GTAnalysis(str(yaml_path), logging={"verbosity": common.verbosity})
-        gta.setup(overwrite=True)
+        if reuse_roi_path is not None and hasattr(gta, "load_roi"):
+            gta.setup(overwrite=False)
+            gta.load_roi(str(reuse_roi_path))
+        else:
+            gta.setup(overwrite=True)
 
         target_source = get_roi_source(gta, source_name)
         canonical_name = str(source_field(target_source, "name") or source_name)
@@ -213,31 +229,43 @@ def _run_extension_band(
                 update_source=True,
             )
 
-        gta.optimize()
-        gta.free_sources(free=False)
-        free_if_present(gta, "galdiff", free=True, pars=["Prefactor"])
-        free_if_present(gta, "isodiff", free=True, pars=["Normalization"])
-        gta.free_sources(
-            free=True,
-            distance=extension.free_neighbor_radius_deg,
-            minmax_ts=[extension.free_neighbor_min_ts, None],
-            pars="norm",
-            exclude=["galdiff", "isodiff"],
-        )
-        gta.free_source(source_name, free=True)
-        prefit_result = fit_roi(
-            gta,
-            optimizer=common.optimizer,
-            min_fit_quality=common.min_fit_quality,
-            retries=common.retries,
-            context=f"Extension pre-fit for {source_name!r}",
-        )
+        if reuse_roi_path is not None and not position_mismatch and str(current_spatial) == "PointSource":
+            prefit_result: dict[str, Any] = {
+                "reused_roi": str(reuse_roi_path),
+                "fit_success": True,
+                "fit_status": 0,
+                "fit_quality": common.min_fit_quality,
+            }
+        else:
+            gta.optimize()
+            gta.free_sources(free=False)
+            free_if_present(gta, "galdiff", free=True, pars=["Prefactor"])
+            free_if_present(gta, "isodiff", free=True, pars=["Normalization"])
+            gta.free_sources(
+                free=True,
+                distance=extension.free_neighbor_radius_deg,
+                minmax_ts=[extension.free_neighbor_min_ts, None],
+                pars="norm",
+                exclude=["galdiff", "isodiff"],
+            )
+            gta.free_source(source_name, free=True)
+            prefit_result = fit_roi(
+                gta,
+                optimizer=common.optimizer,
+                min_fit_quality=common.min_fit_quality,
+                retries=common.retries,
+                context=f"Extension pre-fit for {source_name!r}",
+            )
 
-        workdir = yaml_path.parent
         models: list[dict[str, Any]] = []
         model_files: dict[str, dict[str, str]] = {}
         for spatial_model in extension.spatial_models:
             outfile_stem = f"ext_{spatial_model.lower()}"
+            outfile_arg = (
+                str(target_out_dir / outfile_stem)
+                if target_out_dir.resolve() != yaml_path.parent.resolve()
+                else outfile_stem
+            )
             extension_raw = gta.extension(
                 source_name,
                 spatial_model=spatial_model,
@@ -251,10 +279,10 @@ def _run_extension_band(
                 make_plots=False,
                 write_fits=True,
                 write_npy=True,
-                outfile=outfile_stem,
+                outfile=outfile_arg,
             )
-            fits_path = workdir / f"{outfile_stem}.fits"
-            npy_path = workdir / f"{outfile_stem}.npy"
+            fits_path = target_out_dir / f"{outfile_stem}.fits"
+            npy_path = target_out_dir / f"{outfile_stem}.npy"
             for label, artifact_path in (
                 (f"{spatial_model} FITS", fits_path),
                 (f"{spatial_model} NPY", npy_path),
@@ -288,14 +316,13 @@ def run_extension(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, 
 
     target_dir = lat_target_dir_for(output_dir, target.id)
     step_dir = step_dir_for(output_dir, target.id, STEP_NAME)
-    primary_dir = step_dir / f"gt{energy_threshold_tag(extension.energy_min_mev)}"
+    primary_out_dir = step_dir / f"gt{energy_threshold_tag(extension.energy_min_mev)}"
     full_band_dir = step_dir / "full_band"
     result_path = step_dir / "extension.json"
-    primary_yaml_path = primary_dir / "config.yaml"
     full_band_yaml_path = full_band_dir / "config.yaml"
 
     with exclusive_lock(target_dir / ".lat.lock"):
-        required_files = [primary_yaml_path]
+        required_files: list[Path] = []
         if extension.run_full_band_check:
             required_files.append(full_band_yaml_path)
         cached = is_step_completed(
@@ -309,7 +336,7 @@ def run_extension(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, 
         started_at = time.monotonic()
         state = load_target_state(output_dir, target, source_name)
         try:
-            primary_dir.mkdir(parents=True, exist_ok=True)
+            primary_out_dir.mkdir(parents=True, exist_ok=True)
             stage1 = load_stage1_inputs(output_dir, target)
             diffuse = resolve_diffuse_paths(
                 common, extension.evclass, psf_evtypes=extension.psf_evtypes
@@ -317,6 +344,39 @@ def run_extension(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, 
 
             # Never feed a previous extension centroid back into 03_extension.
             active_ra_deg, active_dec_deg = state.active_position(include_extension=False)
+
+            reuse_roi_path: Path | None = None
+            primary_workspace_dir = primary_out_dir
+            if extension.input_roi_dir is not None:
+                explicit_ws = Path(extension.input_roi_dir).expanduser().resolve()
+                explicit_yaml = explicit_ws / "config.yaml"
+                if not explicit_yaml.is_file():
+                    raise FileNotFoundError(
+                        f"Explicit extension input_roi_dir is missing config.yaml: {explicit_yaml}"
+                    )
+                reuse_roi_path = resolve_roi_load_path(explicit_ws, extension.input_roi_name)
+                if reuse_roi_path is None:
+                    raise FileNotFoundError(
+                        f"Saved ROI {extension.input_roi_name!r} not found in {explicit_ws}."
+                    )
+                primary_workspace_dir = explicit_ws
+            elif common.reuse_workspaces:
+                recorded_psf = state.workspaces.get("psf_primary")
+                if workspace_matches_selection(
+                    recorded_psf,
+                    evclass=extension.evclass,
+                    psf_evtypes=extension.psf_evtypes,
+                    energy_min_mev=extension.energy_min_mev,
+                    energy_max_mev=extension.energy_max_mev,
+                    pixel_size_deg=extension.pixel_size_deg,
+                ):
+                    candidate_ws = Path(str(recorded_psf["dir"]))
+                    candidate_roi = resolve_roi_load_path(candidate_ws, extension.input_roi_name)
+                    if candidate_roi is not None:
+                        primary_workspace_dir = candidate_ws
+                        reuse_roi_path = candidate_roi
+
+            primary_yaml_path = primary_workspace_dir / "config.yaml"
 
             common_render_kwargs: dict[str, Any] = {
                 "common": common,
@@ -337,13 +397,14 @@ def run_extension(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, 
                 "pixel_size_deg": extension.pixel_size_deg,
                 "added_sources": state.added_sources,
             }
-            primary_fermipy_config = build_fermipy_config(
-                **common_render_kwargs,
-                output_dir=primary_dir,
-                energy_min_mev=extension.energy_min_mev,
-                energy_max_mev=extension.energy_max_mev,
-            )
-            write_fermipy_config(primary_fermipy_config, primary_yaml_path)
+            if reuse_roi_path is None:
+                primary_fermipy_config = build_fermipy_config(
+                    **common_render_kwargs,
+                    output_dir=primary_workspace_dir,
+                    energy_min_mev=extension.energy_min_mev,
+                    energy_max_mev=extension.energy_max_mev,
+                )
+                write_fermipy_config(primary_fermipy_config, primary_yaml_path)
 
             full_band_emin: float | None = None
             full_band_emax: float | None = None
@@ -366,7 +427,13 @@ def run_extension(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, 
                 write_fermipy_config(full_band_fermipy_config, full_band_yaml_path)
 
             primary_band = _run_extension_band(
-                primary_yaml_path, config, source_name, active_ra_deg, active_dec_deg
+                primary_yaml_path,
+                config,
+                source_name,
+                active_ra_deg,
+                active_dec_deg,
+                output_dir=primary_out_dir,
+                reuse_roi_path=reuse_roi_path,
             )
             is_extended, spatial_model, spatial_width, ts_ext = _select_best_morphology(
                 primary_band["models"], ts_ext_threshold=extension.ts_ext_threshold
@@ -419,7 +486,9 @@ def run_extension(config: LatWorkflowConfig, target: TargetConfig) -> dict[str, 
                 }
 
             outputs: dict[str, Any] = {
-                "dir": str(primary_dir),
+                "dir": str(primary_out_dir),
+                "workspace_dir": str(primary_workspace_dir),
+                "reused_roi": str(reuse_roi_path) if reuse_roi_path is not None else None,
                 "config_yaml": str(primary_yaml_path),
                 "models": primary_band["model_files"],
                 "full_band_dir": str(full_band_dir) if extension.run_full_band_check else None,

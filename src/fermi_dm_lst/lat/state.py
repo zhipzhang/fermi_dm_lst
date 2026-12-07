@@ -47,6 +47,17 @@ def step_dir_for(output_dir: Path, target_id: str, step_name: str) -> Path:
     return lat_target_dir_for(output_dir, target_id) / step_name
 
 
+def fullband_workspace_dir_for(output_dir: Path, target_id: str) -> Path:
+    """Return shared full-band ROI workspace ``<output_dir>/lat/<target_id>/roi_fullband``."""
+    return lat_target_dir_for(output_dir, target_id) / "roi_fullband"
+
+
+def psf_workspace_dir_for(output_dir: Path, target_id: str, energy_tag: str) -> Path:
+    """Return shared joint-PSF ROI workspace ``<output_dir>/lat/<target_id>/roi_psf_gt<tag>``."""
+    cleaned = energy_tag.strip().lower().removeprefix("gt")
+    return lat_target_dir_for(output_dir, target_id) / f"roi_psf_gt{cleaned}"
+
+
 def target_state_path_for(output_dir: Path, target_id: str) -> Path:
     """Return ``<output_dir>/lat/<target_id>/target_state.json``."""
     return lat_target_dir_for(output_dir, target_id) / "target_state.json"
@@ -68,6 +79,7 @@ class TargetState:
     tsmap: dict[str, Any] = field(default_factory=dict)
     lightcurve: dict[str, Any] = field(default_factory=dict)
     photons: dict[str, Any] = field(default_factory=dict)
+    workspaces: dict[str, Any] = field(default_factory=dict)
     steps: dict[str, dict[str, Any]] = field(default_factory=dict)
     updated_at: str = field(default_factory=utc_now_iso)
     schema_version: int = LAT_SCHEMA_VERSION
@@ -153,6 +165,7 @@ class TargetState:
             "tsmap": copy.deepcopy(self.tsmap),
             "lightcurve": copy.deepcopy(self.lightcurve),
             "photons": copy.deepcopy(self.photons),
+            "workspaces": copy.deepcopy(self.workspaces),
             "steps": copy.deepcopy(self.steps),
         }
 
@@ -192,6 +205,7 @@ class TargetState:
             tsmap=copy.deepcopy(dict(data.get("tsmap", {}))),
             lightcurve=copy.deepcopy(dict(data.get("lightcurve", {}))),
             photons=copy.deepcopy(dict(data.get("photons", {}))),
+            workspaces=copy.deepcopy(dict(data.get("workspaces", {}))),
             steps=copy.deepcopy(dict(raw_steps)),
         )
 

@@ -24,6 +24,7 @@ from fermi_dm_lst.init.manifests import (
     atomic_write_json,
     atomic_write_text,
     exclusive_lock,
+    file_fingerprint,
     from_manifest_path,
     read_ltcube_manifest,
     utc_now_iso,
@@ -36,6 +37,7 @@ from fermi_dm_lst.lat.runtime import (
     apply_saved_spectrum,
     extract_source_summary,
     fit_roi,
+    free_if_present,
     get_roi_source,
     is_finite_number,
     sanitize_for_json,
@@ -53,6 +55,8 @@ from fermi_dm_lst.lat.steps._common import (
     energy_threshold_tag,
     load_stage1_inputs,
     record_step_failure,
+    resolve_authoritative_roi_xml,
+    xml_stem_for_load_xml,
 )
 
 STEP_NAME = "06_lightcurve"
@@ -99,6 +103,10 @@ class LightcurveChunkJob:
     retries: int
     verbosity: int
     chunk_fingerprint: str
+    roi_xml_path: Path | None = None
+    free_galdiff_norm: bool = False
+    free_isodiff_norm: bool = False
+    cleanup_chunks: bool = True
 
 
 def _finite_float(value: Any) -> float | None:
@@ -374,6 +382,27 @@ def _make_chunk_row(job: LightcurveChunkJob, **overrides: Any) -> dict[str, Any]
     return sanitize_for_json(row)
 
 
+_CHUNK_CLEANUP_GLOBS: tuple[str, ...] = (
+    "ft1_*.fits",
+    "ccube*.fits",
+    "bexpmap*.fits",
+    "srcmap_*.fits",
+    "srcmdl_*.xml",
+    "*.par",
+)
+
+
+def _cleanup_chunk_intermediates(chunk_dir: Path) -> None:
+    """Remove bulky per-chunk Fermitools FITS/XML intermediates after saving ``chunk_result.json``."""
+    for pattern in _CHUNK_CLEANUP_GLOBS:
+        for artifact in chunk_dir.glob(pattern):
+            try:
+                if artifact.is_file():
+                    artifact.unlink()
+            except OSError:
+                pass
+
+
 def _run_single_chunk(job: LightcurveChunkJob) -> dict[str, Any]:
     """Execute likelihood fitting for a single light-curve time bin."""
     try:
@@ -428,19 +457,32 @@ def _run_single_chunk(job: LightcurveChunkJob) -> dict[str, Any]:
                     update_source=True,
                 )
 
-            spectrum_state = TargetState(
-                target_id="",
-                source_name=job.source_name,
-                fl16y_name="",
-                fgl4_name="",
-                initial_position={"ra_deg": job.active_ra_deg, "dec_deg": job.active_dec_deg},
-                spectrum=copy.deepcopy(job.saved_spectrum_state),
-            )
-            apply_saved_spectrum(gta, job.source_name, spectrum_state)
+            if job.roi_xml_path is not None and hasattr(gta, "load_xml"):
+                # Synchronize full Step 04 ROI model (galdiff, isodiff, background sources,
+                # and target spectrum) so frozen diffuse components remain at their full-mission
+                # best-fit normalizations rather than catalog default 1.0.
+                gta.load_xml(xml_stem_for_load_xml(job.roi_xml_path))
+            else:
+                spectrum_state = TargetState(
+                    target_id="",
+                    source_name=job.source_name,
+                    fl16y_name="",
+                    fgl4_name="",
+                    initial_position={
+                        "ra_deg": job.active_ra_deg,
+                        "dec_deg": job.active_dec_deg,
+                    },
+                    spectrum=copy.deepcopy(job.saved_spectrum_state),
+                )
+                apply_saved_spectrum(gta, job.source_name, spectrum_state)
 
-            # Keep time-invariant diffuse backgrounds frozen (matching fermipy's
-            # free_background=False default) to avoid degeneracy in sparse >10 GeV bins.
+            # Keep time-invariant diffuse backgrounds frozen at their loaded Step 04 values
+            # by default (overridable via free_galdiff_norm / free_isodiff_norm).
             gta.free_sources(free=False)
+            if job.free_galdiff_norm:
+                free_if_present(gta, "galdiff", free=True, pars=["Prefactor"])
+            if job.free_isodiff_norm:
+                free_if_present(gta, "isodiff", free=True, pars=["Normalization"])
             exclude_names = list(
                 dict.fromkeys(["galdiff", "isodiff", job.source_name, canonical_name])
             )
@@ -467,7 +509,7 @@ def _run_single_chunk(job: LightcurveChunkJob) -> dict[str, Any]:
                 raise RuntimeError("Constant-flux null fit returned non-finite loglike.")
 
             # Free-target norm fit.
-            gta.free_source(job.source_name, free=True, pars=["norm"])
+            gta.free_source(job.source_name, free=True, pars="norm")
             free_fit = fit_roi(
                 gta,
                 optimizer=job.optimizer,
@@ -521,6 +563,8 @@ def _run_single_chunk(job: LightcurveChunkJob) -> dict[str, Any]:
         row = _make_chunk_row(job, error=f"{type(exc).__name__}: {exc}")
 
     atomic_write_json(job.chunk_result_path, row)
+    if job.cleanup_chunks and row.get("fit_success") is True:
+        _cleanup_chunk_intermediates(job.yaml_path.parent)
     return row
 
 
@@ -636,6 +680,14 @@ def run_lightcurve(
             active_ra, active_dec = state.active_position(include_extension=True)
             active_morphology = state.active_morphology()
             saved_spectrum = copy.deepcopy(state.spectrum)
+            roi_xml_path = resolve_authoritative_roi_xml(
+                output_dir,
+                target.id,
+                state,
+                explicit_roi_xml=lc_cfg.input_roi_xml,
+                require_exists=lc_cfg.input_roi_xml is not None,
+            )
+            roi_xml_stat = file_fingerprint(roi_xml_path) if roi_xml_path is not None else None
             roi_width_deg = config.resolve_roi_width_deg(target)
 
             # Shared fit inputs for chunk-level caching (deliberately excludes
@@ -657,10 +709,15 @@ def run_lightcurve(
                 "energy_bins_per_decade": int(lc_cfg.energy_bins_per_decade),
                 "free_neighbor_radius_deg": float(lc_cfg.free_neighbor_radius_deg),
                 "free_neighbor_min_ts": float(lc_cfg.free_neighbor_min_ts),
+                "free_galdiff_norm": bool(lc_cfg.free_galdiff_norm),
+                "free_isodiff_norm": bool(lc_cfg.free_isodiff_norm),
                 "active_ra_deg": float(active_ra),
                 "active_dec_deg": float(active_dec),
                 "active_morphology": active_morphology,
                 "saved_spectrum": saved_spectrum,
+                "roi_xml_path": str(roi_xml_path) if roi_xml_path is not None else None,
+                "roi_xml_size": roi_xml_stat["size"] if roi_xml_stat is not None else None,
+                "roi_xml_mtime_ns": roi_xml_stat["mtime_ns"] if roi_xml_stat is not None else None,
                 "added_sources": state.added_sources,
                 "optimizer": common.optimizer,
                 "min_fit_quality": int(common.min_fit_quality),
@@ -770,8 +827,11 @@ def run_lightcurve(
                             active_dec_deg=float(active_dec),
                             active_morphology=copy.deepcopy(active_morphology),
                             saved_spectrum_state=copy.deepcopy(saved_spectrum),
+                            roi_xml_path=roi_xml_path,
                             free_neighbor_radius_deg=float(lc_cfg.free_neighbor_radius_deg),
                             free_neighbor_min_ts=float(lc_cfg.free_neighbor_min_ts),
+                            free_galdiff_norm=bool(lc_cfg.free_galdiff_norm),
+                            free_isodiff_norm=bool(lc_cfg.free_isodiff_norm),
                             ul_ts_threshold=float(lc_cfg.ul_ts_threshold),
                             ul_confidence=float(lc_cfg.ul_confidence),
                             optimizer=common.optimizer,
@@ -779,6 +839,7 @@ def run_lightcurve(
                             retries=int(common.retries),
                             verbosity=int(common.verbosity),
                             chunk_fingerprint=chunk_fingerprint,
+                            cleanup_chunks=bool(lc_cfg.cleanup_chunks),
                         )
                     )
 
@@ -886,6 +947,10 @@ def run_lightcurve(
                     "morphology": active_morphology,
                     "evclass": int(lc_cfg.evclass),
                     "evtype": int(lc_cfg.evtype),
+                    "roi_xml": str(roi_xml_path) if roi_xml_path is not None else None,
+                    "free_galdiff_norm": bool(lc_cfg.free_galdiff_norm),
+                    "free_isodiff_norm": bool(lc_cfg.free_isodiff_norm),
+                    "cleanup_chunks": bool(lc_cfg.cleanup_chunks),
                     "energy_min_mev_list": [float(emin) for emin in lc_cfg.energy_min_mev_list],
                     "energy_max_mev": float(lc_cfg.energy_max_mev),
                     "ul_ts_threshold": float(lc_cfg.ul_ts_threshold),
