@@ -1,0 +1,92 @@
+# Active Stage 1 (fermi-dm-lst init) configuration.
+# Update `weekly_dir` and `spacecraft_file` for your machine/server, or override via CLI flags.
+# CLI: fermi-dm-lst init all -c configs/init.toml
+
+[data]
+# Directory containing weekly Fermi-LAT Pass 8 photon files
+weekly_dir = "/path/to/fermi_data/weekly"
+weekly_glob = "lat_photon_weekly_w*_p305_v001.fits"
+# Merged spacecraft (FT2) file
+spacecraft_file = "/path/to/fermi_data/lat_spacecraft_merged.fits"
+# Copy spacecraft_file into <output_dir>/init/ instead of referencing in-place
+copy_spacecraft = false
+
+# Observation time window: "auto" (derived from weekly files), MET float seconds, or ISO-8601 UTC
+tmin = "auto"
+tmax = "auto"
+
+# Shared global cuts for both extract and all-sky ltcube (roicut=no is enforced internally)
+zmax_deg = 90.0
+gtmktime_filter = "(DATA_QUAL>0)&&(LAT_CONFIG==1)"
+
+[init]
+# Root output directory (<output_dir>/init/ and downstream Stage 2+ outputs)
+output_dir = "./outputs"
+n_workers = 4
+chatter = 2
+
+[init.extract]
+# Per-target gtselect + gtmktime selection
+evclass = 128
+evtype = 3
+emin_mev = 100.0
+emax_mev = 1000000.0
+# Square fermipy ROI width (deg); default cone radius = (sqrt(2)/2) * roi_width_deg + cone_margin_deg
+roi_width_deg = 10.0
+cone_margin_deg = 2.0
+
+[init.ltcube]
+# All-sky chunked gtltcube + gtltsum
+chunk_days = 182.625
+dcostheta = 0.025
+binsz_deg = 1.0
+phibins = 0
+
+# -----------------------------------------------------------------------------
+# Targets: only `id`, `ra_deg`, and `dec_deg` are required.
+# -----------------------------------------------------------------------------
+
+[[targets]]
+id = "FL16Y_J2219.3+3227"
+ra_deg = 334.8363
+dec_deg = 32.4651
+fl16y_name = "FL16Y J2219.3+3227"
+fgl4_name = "4FGL J2219.4+3229"
+notes = "Top clean target (100% blank across 15 MWL catalogs + SIMBAD); check >30 GeV strengthening over 18 yr."
+enabled = true
+
+[[targets]]
+id = "FL16Y_J1105.5-0626"
+ra_deg = 166.3809
+dec_deg = -6.4386
+fl16y_name = "FL16Y J1105.5-0626"
+fgl4_name = "4FGL J1105.3-0626"
+notes = "High-energy DM main target; test whether >10 GeV photons associate with 9Y-MST (0.84') vs SE VLASS+eRASS1 (2.44')."
+enabled = true
+
+[[targets]]
+id = "FL16Y_J1655.6+0316"
+ra_deg = 253.9142
+dec_deg = 3.2824
+fl16y_name = "FL16Y J1655.6+0316"
+fgl4_name = "4FGL J1655.6+0317"
+notes = "Steady high-significance backup; test high-energy localization vs southern 2.39' extended radio AGN and check 2020-21 variability."
+enabled = true
+
+[[targets]]
+id = "FL16Y_J2124.1+1532"
+ra_deg = 321.0349
+dec_deg = 15.5357
+fl16y_name = "FL16Y J2124.1+1532"
+fgl4_name = "4FGL J2124.2+1531"
+notes = "CZ25 3.1 TeV reference source; test whether >10/>100 GeV photons shift toward 3.53' 2RXS/VLASS HBL candidate or stay offset."
+enabled = true
+
+[[targets]]
+id = "FL16Y_J1547.1-0441"
+ra_deg = 236.7862
+dec_deg = -4.6979
+fl16y_name = "FL16Y J1547.1-0441"
+fgl4_name = "4FGL J1547.0-0442"
+notes = "Flaring blazar control (2022 6.8 sigma flare); split flaring vs quiescent states and test lock-on to 2.08' 19 mJy compact radio source."
+enabled = true

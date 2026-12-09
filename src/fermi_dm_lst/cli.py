@@ -6,8 +6,8 @@ import argparse
 from collections.abc import Sequence
 
 from . import __version__
+from .catalog.cli import register_catalog_subparser
 from .init.cli import register_init_subcommands
-from .lat.cli import register_lat_subparser
 
 
 def _not_implemented(args: argparse.Namespace) -> int:
@@ -33,13 +33,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command", metavar="<stage>")
 
+    register_catalog_subparser(subparsers)
+
     init_parser = subparsers.add_parser(
         "init",
         help="Stage 1: stage inputs, extract per-target photons, and build/merge global ltcubes.",
     )
     register_init_subcommands(init_parser)
 
-    register_lat_subparser(subparsers)
+    try:
+        from .lat.cli import register_lat_subparser
+    except ImportError:
+        lat_parser = subparsers.add_parser(
+            "lat",
+            help="Stage 2: Fermi-LAT likelihood analysis (pending trackyou migration).",
+        )
+        lat_parser.set_defaults(handler=_not_implemented)
+    else:
+        register_lat_subparser(subparsers)
 
     mwl_parser = subparsers.add_parser(
         "mwl",

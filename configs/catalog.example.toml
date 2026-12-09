@@ -1,0 +1,209 @@
+# =============================================================================
+# Stage 0 Configuration Template: Fermi-LAT Catalog Screening & Diagnostics
+# CLI: fermi-dm-lst catalog run -c configs/catalog.toml
+#
+# Every selection parameter below documents its corresponding FITS column(s)
+# in 4FGL-DR3 / 4FGL-DR4 / FL16Y (loaded via fermipy.catalog.Catalog.create).
+# =============================================================================
+
+[catalog]
+# Catalog identifier passed to fermipy.catalog.Catalog.create(source).
+# Built-in names: "FL16Y", "4FGL-DR4", "4FGL-DR3", "4FGL-DR2", "4FGL", "3FGL", "2FHL"
+# or an explicit path to a local catalog FITS file.
+source = "FL16Y"
+
+# Root output directory. Products are written to <output_dir>/catalog/<run_name>/
+# when run_name is non-empty, or directly to <output_dir>/ when run_name = "".
+output_dir = "./outputs"
+
+# Optional filesystem-safe run identifier (set "" for flat output_dir layout).
+run_name = "fl16y_dm_highlat"
+
+# Optional trackyou manifest.json path (empty/omitted -> <run_dir>/manifest.json).
+# Set e.g. "./manifest.json" to place manifest.json at a stage top level.
+manifest_path = ""
+
+# -----------------------------------------------------------------------------
+# Spatial, Background Cleanliness & Visibility Cuts
+# -----------------------------------------------------------------------------
+[selection.spatial]
+# Minimum |Galactic latitude| [deg] to stay clear of the Galactic plane diffuse emission.
+# Related catalog column: `GLAT` [deg] (derived column: `abs_glat_deg = |GLAT|`).
+min_abs_glat_deg = 10.0
+
+# Exclude sources modeled as spatially extended in the catalog.
+# Related catalog column: `Extended_Source_Name` (point-like sources have empty string "").
+exclude_extended = true
+
+# Catalog analysis flag filter to remove background-sensitive or source-confused detections.
+# Related catalog column: `Flags` (integer bitmask; 0 = completely clean).
+#   "zero"         -> require `Flags == 0` (strictest, recommended for clean DM searches)
+#   "exclude_bits" -> reject sources where any bit in `exclude_flag_bits` is set
+#   "ignore"       -> disable `Flags` filtering
+flags_mode = "zero"
+
+# 1-based FGL flag bit numbers (1..30) rejected when `flags_mode = "exclude_bits"`.
+# Related catalog column: `Flags` (e.g. bits 1-6 cover diffuse model & nearby-source issues).
+exclude_flag_bits = []
+
+# Minimum angular separation [deg] to the nearest other source in the same catalog (0.0 disables).
+# Related catalog columns: `RAJ2000`, `DEJ2000` [deg] (derived column: `nearest_neighbor_deg`).
+min_neighbor_sep_deg = 0.0
+
+# Optional visibility cut for LST-1 / CTAO-North at Roque de los Muchachos (La Palma, lat = +28.7616 deg).
+# Related catalog column: `DEJ2000` [deg] (derived column: `la_palma_zmin_deg = |DEJ2000 - 28.7616|`).
+# Set `enable_zmin_cut = false` to keep `la_palma_zmin_deg` as annotation only without filtering.
+enable_zmin_cut = true
+max_la_palma_zmin_deg = 45.0
+
+# -----------------------------------------------------------------------------
+# Multi-Wavelength Association / Unidentified Source Cuts
+# -----------------------------------------------------------------------------
+[selection.association]
+# Require no primary multi-wavelength association.
+# Related catalog column: `ASSOC1` (unassociated sources have empty string "").
+require_no_assoc1 = true
+
+# Require no secondary multi-wavelength association.
+# Related catalog column: `ASSOC2` (unassociated sources have empty string "").
+require_no_assoc2 = true
+
+# Controls whether sources classified as "unk" (associated with a counterpart of unknown nature)
+# are kept alongside strictly unassociated sources.
+# Related catalog columns: `CLASS1`, `CLASS2`
+#   false -> require `CLASS1 == ""` AND `CLASS2 == ""`
+#   true  -> allow `CLASS1` and `CLASS2` in `{"", "unk"}`
+allow_unk_class = false
+
+# Exclude sources associated with known TeV emitters.
+# Related catalog columns: `TEVCAT_FLAG` ("N" or "" means no TeV match) and `ASSOC_TEV` ("").
+exclude_tev = true
+
+# Maximum allowed Bayesian / Likelihood-Ratio association probability (0.0..1.0; 1.0 disables).
+# Rejects sub-threshold counterpart matches (e.g. LR ~ 0.798 just below the 0.80 catalog threshold).
+# Related catalog columns: `ASSOC_PROB_BAY`, `ASSOC_PROB_LR` (NaN values are treated as unassociated).
+max_assoc_prob = 0.2
+
+# -----------------------------------------------------------------------------
+# Variability / Steady Source Cut
+# -----------------------------------------------------------------------------
+[selection.variability]
+# How the upper bound on `Variability_Index` is determined:
+#   "auto_chi2" -> compute chi^2 quantile for `confidence_level` with df = N_bins - 1,
+#                  where N_bins is inferred from `Flux_History` (4FGL-DR4: 14 bins -> 27.69;
+#                  FL16Y: 16 bins -> 30.58 at 99% CL).
+#   "fixed"     -> use `max_variability_index` directly.
+# Related catalog columns: `Variability_Index`, `Flux_History` (shape N_src x N_bins).
+mode = "auto_chi2"
+
+# Confidence level (0 < CL < 1) used when `mode = "auto_chi2"`.
+# Related catalog columns: `Variability_Index`, `Flux_History`.
+confidence_level = 0.99
+
+# Hard ceiling on `Variability_Index` used when `mode = "fixed"` (or if `Flux_History` is absent).
+# Related catalog column: `Variability_Index` (steady requires `Variability_Index < threshold`).
+max_variability_index = 30.58
+
+# -----------------------------------------------------------------------------
+# Detection Significance Cuts (Broadband + Optional High-Energy Band)
+# -----------------------------------------------------------------------------
+[selection.significance]
+# Minimum broadband average detection significance [sigma].
+# Related catalog column: `Signif_Avg` (requires `Signif_Avg > min_signif_avg`).
+min_signif_avg = 4.0
+
+# Lower energy bound [GeV] for the optional high-energy significance cut.
+# Selects all catalog SED bands with LowerEnergy >= `he_energy_min_gev`
+# (for 4FGL-DR4 / FL16Y: 10.0 GeV selects bands 10-30, 30-100, and 100-1000 GeV).
+# Related catalog columns: `Sqrt_TS_Band`, FITS `EnergyBounds` HDU.
+he_energy_min_gev = 10.0
+
+# High-energy significance metric computed from `Sqrt_TS_Band` across the selected bands:
+#   "sqrt_sum_ts" -> sqrt(sum(max(Sqrt_TS_Band, 0)^2)) (combined high-energy sqrt(TS); recommended)
+#   "max_band"    -> max(Sqrt_TS_Band) across the selected bands (at least one HE band detected)
+# Related catalog column: `Sqrt_TS_Band` (derived cols: `he_sqrt_sum_ts`, `he_max_band_ts`).
+he_metric = "sqrt_sum_ts"
+
+# Minimum high-energy significance [sigma] (0.0 disables filtering while still exporting both columns).
+# Set e.g. 2.0 or 3.0 to enforce genuine > 10 GeV emission for LST follow-up.
+min_he_signif = 0.0
+
+# -----------------------------------------------------------------------------
+# Spectral Classification: Class A (Hard Spectrum, No Significant Cutoff)
+# -----------------------------------------------------------------------------
+[selection.class_a]
+# Maximum broadband power-law photon index (harder spectrum = smaller index).
+# Related catalog column: `PL_Index` (requires `PL_Index < max_pl_index`).
+max_pl_index = 2.0
+
+# Maximum spectral curvature significance [sigma] (no significant cutoff hint).
+# Related catalog column: controlled by `curvature_column` below (requires `< max_curvature_sigma`).
+max_curvature_sigma = 2.0
+
+# Which catalog curvature significance column is tested for Class A:
+#   "PLEC_SigCurv" -> `PLEC_SigCurv` (PLSuperExpCutoff4 curvature significance [sigma])
+#   "LP_SigCurv"   -> `LP_SigCurv`   (LogParabola curvature significance [sigma])
+#   "max_both"     -> `max(PLEC_SigCurv, LP_SigCurv)`
+curvature_column = "PLEC_SigCurv"
+
+# -----------------------------------------------------------------------------
+# Spectral Classification: Class B (Cutoff Hint at High Energy > 10 GeV)
+# -----------------------------------------------------------------------------
+[selection.class_b]
+# Minimum PLEC4 curvature significance [sigma] indicating a spectral cutoff hint.
+# Related catalog column: `PLEC_SigCurv` (requires `PLEC_SigCurv >= min_curvature_sigma`).
+# Must be >= `selection.class_a.max_curvature_sigma` so Class A and Class B stay mutually exclusive.
+min_curvature_sigma = 2.0
+
+# High-energy cutoff scale metric tested against `min_cutoff_energy_gev`:
+#   "epeak" -> native `PLEC_EPeak` / 1000 [GeV] (SED E^2 dN/dE peak energy; recommended default)
+#   "ecut"  -> derived PLEC4 exponential scale E_c = (Pivot_Energy/1000) * (b^2 / d)^(1/b) [GeV]
+#              using `Pivot_Energy` [MeV], `PLEC_ExpfactorS` (d), `PLEC_Exp_Index` (b).
+# Both `plec_epeak_gev` and `plec_ecut_gev` are always computed and saved in output tables.
+cutoff_metric = "epeak"
+
+# Minimum cutoff/peak energy [GeV] to reject GeV pulsars (~1-4 GeV) and match LST energy reach.
+# Related catalog column: `PLEC_EPeak` (for "epeak") or derived `plec_ecut_gev` (for "ecut").
+min_cutoff_energy_gev = 10.0
+
+# Optional statistical error tolerance when `cutoff_metric = "epeak"`:
+# tests `PLEC_EPeak + epeak_upper_sigma * Unc_PLEC_EPeak > min_cutoff_energy_gev`.
+# 0.0 = strict central value; e.g. 1.0 recovers borderline faint candidates (like 9.1 +/- 3.4 GeV).
+# Related catalog columns: `PLEC_EPeak`, `Unc_PLEC_EPeak` [MeV].
+epeak_upper_sigma = 0.0
+
+# Require downward (convex) exponential curvature, rejecting unphysical upward-curving fits.
+# Related catalog column: `PLEC_ExpfactorS` (requires `PLEC_ExpfactorS > 0`).
+require_positive_expfactor = true
+
+# Optional upper bound on broadband power-law photon index for Class B (99.0 effectively disables).
+# Related catalog column: `PL_Index` (requires `PL_Index < max_pl_index`).
+max_pl_index = 99.0
+
+# -----------------------------------------------------------------------------
+# Diagnostic Plotting Options (Decoupled Step)
+# -----------------------------------------------------------------------------
+[plotting]
+# Enable/disable automatic plot generation during `fermi-dm-lst catalog run`.
+enabled = true
+
+# Output figure resolution [dots per inch] (50..600).
+dpi = 200
+
+# Output image format: "png" | "pdf" | "svg".
+format = "png"
+
+# Maximum number of top Class A/B candidates plotted in `05_sed_gallery.<format>`.
+# Related catalog columns used in SED gallery: `nuFnu_Band`, `Flux_Band`, `Unc_Flux_Band`, `Sqrt_TS_Band`.
+max_sed_candidates = 20
+
+# Descending ranking column for candidate exports and SED gallery ordering:
+#   "Signif_Avg"     -> `Signif_Avg`
+#   "Flux1000"       -> `Flux1000` (integral photon flux 1-100 GeV)
+#   "plec_epeak_gev" -> `PLEC_EPeak / 1000` [GeV]
+#   "plec_ecut_gev"  -> derived PLEC4 E_c [GeV]
+sed_sort_by = "Signif_Avg"
+
+# Overlay known pulsars (`CLASS1` in {"psr", "msp"}) and blazars (`CLASS1` in {"bll", "fsrq", "bcu"})
+# as background reference populations in spectral and variability diagnostic planes.
+show_known_populations = true

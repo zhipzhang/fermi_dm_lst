@@ -1,4 +1,4 @@
-"""Smoke tests for the fermi_dm_lst package scaffold and core zero-dep boundaries."""
+"""Smoke tests for the fermi_dm_lst package scaffold and core import boundaries."""
 
 from __future__ import annotations
 
@@ -21,8 +21,7 @@ def test_version_defined() -> None:
 def test_core_modules_import_without_external_deps() -> None:
     code = (
         "import sys; "
-        "import fermi_dm_lst, fermi_dm_lst.config, fermi_dm_lst.cli, "
-        "fermi_dm_lst.init, fermi_dm_lst.init.manifests; "
+        "import fermi_dm_lst, fermi_dm_lst.config, fermi_dm_lst.cli, fermi_dm_lst.init; "
         "assert 'astropy' not in sys.modules; "
         "assert 'fermitools' not in sys.modules"
     )
@@ -45,16 +44,18 @@ def test_cli_stages_help_and_placeholders(capsys) -> None:
         assert stage in captured.out
 
 
-def test_config_example_template_valid_toml() -> None:
-    cfg_path = REPO_ROOT / "configs" / "config.example.toml"
+def test_init_example_template_valid_toml() -> None:
+    cfg_path = REPO_ROOT / "configs" / "init.example.toml"
     assert cfg_path.is_file()
+    assert not (REPO_ROOT / "configs" / "config.example.toml").exists()
     assert not (REPO_ROOT / "configs" / "pipeline.example.toml").exists()
     assert not (REPO_ROOT / "configs" / "targets.toml").exists()
 
     cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-    assert cfg["fermi"]["irfs"] == "P8R3_SOURCE_V3"
-    assert cfg["fermi"]["zmax_deg"] == 90.0
-    assert cfg["fermi"]["roicut"] is False
+    assert cfg["data"]["zmax_deg"] == 90.0
+    assert cfg["data"]["copy_spacecraft"] is False
+    assert cfg["init"]["extract"]["evclass"] == 128
+    assert cfg["init"]["ltcube"]["chunk_days"] == 182.625
 
     targets = cfg["targets"]
     assert len(targets) == 5
