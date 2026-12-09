@@ -87,3 +87,18 @@ def test_rejects_negative_epeak_upper_sigma() -> None:
     cfg = replace(CatalogWorkflowConfig(), class_b=ClassBCutConfig(epeak_upper_sigma=-0.5))
     with pytest.raises(ValueError, match="epeak_upper_sigma"):
         cfg.validate()
+
+
+def test_flat_output_dir_and_custom_manifest_path(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "catalog.toml"
+    out_dir = tmp_path / "outputs"
+    manifest = tmp_path / "manifest.json"
+    cfg_path.write_text(
+        f'[catalog]\nsource = "FL16Y"\noutput_dir = "{out_dir.as_posix()}"\n'
+        f'run_name = ""\nmanifest_path = "{manifest.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    cfg = load_catalog_config(cfg_path)
+    assert cfg.run_dir == out_dir.resolve()
+    assert cfg.manifest_path == manifest.resolve()
+    assert cfg.workspace_dir == tmp_path.resolve()

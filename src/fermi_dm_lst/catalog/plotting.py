@@ -504,16 +504,21 @@ def plot_skymap(
             for dec_deg in (LA_PALMA_LATITUDE_DEG - z_val, LA_PALMA_LATITUDE_DEG + z_val):
                 if not (-89.5 <= dec_deg <= 89.5):
                     continue
-                ra = np.linspace(0.0, 360.0, 360, endpoint=False)
+                ra = np.linspace(0.0, 360.0, 361)
                 gal = SkyCoord(
                     ra=ra * u.deg, dec=np.full_like(ra, dec_deg) * u.deg, frame="icrs"
                 ).galactic
                 cx = -np.radians(((gal.l.deg + 180.0) % 360.0) - 180.0)
                 cy = np.radians(gal.b.deg)
-                order = np.argsort(cx)
+                # Break segments across the +/-180 deg Mollweide wrap instead of sorting by cx,
+                # which would zig-zag back and forth across closed circumpolar ellipses.
+                breaks = np.where(np.abs(np.diff(cx)) > np.pi)[0] + 1
+                if len(breaks) > 0:
+                    cx = np.insert(cx, breaks, np.nan)
+                    cy = np.insert(cy, breaks, np.nan)
                 ax.plot(
-                    cx[order],
-                    cy[order],
+                    cx,
+                    cy,
                     color="#6d59a8",
                     linestyle=style,
                     linewidth=1.2,

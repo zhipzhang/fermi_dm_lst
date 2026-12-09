@@ -199,7 +199,9 @@ def run_catalog_pipeline(
     from trackyou import FileSpec, Tracker
 
     run_dir = config.run_dir
-    manifest_path = run_dir / "manifest.json"
+    manifest_path = config.manifest_path
+    workspace_dir = config.workspace_dir
+    run_label = config.catalog.run_name.strip() or config.catalog.source
     enriched_fits = run_dir / "catalog_enriched.fits"
     sel_outputs = {
         "selection_fits": run_dir / "selection_full.fits",
@@ -223,12 +225,12 @@ def run_catalog_pipeline(
 
     with Tracker(
         manifest_path,
-        name=f"catalog:{config.catalog.run_name}",
-        workspace=run_dir,
+        name=f"catalog:{run_label}",
+        workspace=workspace_dir,
         metadata={
             "stage": "catalog",
             "catalog_source": config.catalog.source,
-            "run_name": config.catalog.run_name,
+            "run_name": run_label,
             "package_version": __version__,
         },
         file_check="hybrid",
@@ -279,7 +281,7 @@ def run_catalog_pipeline(
 
         summary: dict[str, Any] = {
             "catalog_source": config.catalog.source,
-            "run_name": config.catalog.run_name,
+            "run_name": run_label,
         }
         if isinstance(select_rec.result, dict):
             summary.update(select_rec.result)
@@ -309,8 +311,10 @@ def run_catalog_plots(
     from trackyou import Manifest, Tracker
 
     run_dir = config.run_dir
-    manifest_path = run_dir / "manifest.json"
-    upstream = Manifest.load(manifest_path, workspace=run_dir, require_ready=True)
+    manifest_path = config.manifest_path
+    workspace_dir = config.workspace_dir
+    run_label = config.catalog.run_name.strip() or config.catalog.source
+    upstream = Manifest.load(manifest_path, workspace=workspace_dir, require_ready=True)
     if "select_candidates" not in upstream.steps:
         raise RuntimeError(
             f"Manifest {manifest_path} has no completed 'select_candidates' step. "
@@ -324,12 +328,12 @@ def run_catalog_plots(
 
     with Tracker(
         manifest_path,
-        name=f"catalog:{config.catalog.run_name}",
-        workspace=run_dir,
+        name=f"catalog:{run_label}",
+        workspace=workspace_dir,
         metadata={
             "stage": "catalog",
             "catalog_source": config.catalog.source,
-            "run_name": config.catalog.run_name,
+            "run_name": run_label,
             "package_version": __version__,
         },
         file_check="hybrid",

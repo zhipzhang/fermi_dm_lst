@@ -12,12 +12,16 @@
 # or an explicit path to a local catalog FITS file.
 source = "FL16Y"
 
-# Root output directory. Products and trackyou manifest.json are written to:
-#   <output_dir>/catalog/<run_name>/
+# Root output directory. Products are written to <output_dir>/catalog/<run_name>/
+# when run_name is non-empty, or directly to <output_dir>/ when run_name = "".
 output_dir = "./outputs"
 
-# Filesystem-safe identifier for this screening run (used as output subdirectory name).
+# Optional filesystem-safe run identifier (set "" for flat output_dir layout).
 run_name = "fl16y_dm_highlat"
+
+# Optional trackyou manifest.json path (empty/omitted -> <run_dir>/manifest.json).
+# Set e.g. "./manifest.json" to place manifest.json at a stage top level.
+manifest_path = ""
 
 # -----------------------------------------------------------------------------
 # Spatial, Background Cleanliness & Visibility Cuts

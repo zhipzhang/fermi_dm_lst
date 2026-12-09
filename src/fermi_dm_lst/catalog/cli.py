@@ -28,6 +28,7 @@ def _effective_config(args: argparse.Namespace) -> CatalogWorkflowConfig:
         source=args.catalog_source,
         output_dir=args.output_dir,
         run_name=args.run_name,
+        manifest_path=args.manifest_path,
         no_plot=bool(getattr(args, "no_plot", False)),
     )
 
@@ -35,6 +36,8 @@ def _effective_config(args: argparse.Namespace) -> CatalogWorkflowConfig:
 def _print_result(result: CatalogPipelineResult) -> None:
     prefix = "[DRY-RUN] " if result.dry_run else ""
     print(f"{prefix}[fermi-dm-lst catalog] Run directory: {result.run_dir}")
+    if result.manifest_path != result.run_dir / "manifest.json":
+        print(f"{prefix}[fermi-dm-lst catalog] Manifest: {result.manifest_path}")
     for step_id, status in result.step_statuses.items():
         reason = result.step_reasons.get(step_id)
         print(f"  - {step_id}: {status}" + (f" ({reason})" if reason else ""))
@@ -157,7 +160,15 @@ def register_catalog_subparser(
         "--catalog", dest="catalog_source", default=None, help="Override [catalog].source."
     )
     common.add_argument("--output-dir", default=None, help="Override [catalog].output_dir.")
-    common.add_argument("--run-name", default=None, help="Override [catalog].run_name.")
+    common.add_argument(
+        "--run-name", default=None, help="Override [catalog].run_name ('' for flat output_dir)."
+    )
+    common.add_argument(
+        "--manifest",
+        dest="manifest_path",
+        default=None,
+        help="Override [catalog].manifest_path (default: <run_dir>/manifest.json).",
+    )
 
     run_p = cat_sub.add_parser(
         "run", parents=[common], help="Run catalog load -> select -> plot pipeline."

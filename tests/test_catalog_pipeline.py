@@ -181,3 +181,37 @@ def test_run_catalog_plots_standalone_preserves_upstream_steps(tmp_path: Path) -
         cfg.run_dir / "manifest.json", workspace=cfg.run_dir, require_ready=True
     )
     assert set(manifest.steps.keys()) == {"load_catalog", "select_candidates", "plot_diagnostics"}
+
+
+def test_pipeline_flat_outputs_with_top_level_manifest(tmp_path: Path) -> None:
+    stage_dir = tmp_path / "_01_catalog"
+    out_dir = stage_dir / "outputs"
+    manifest_file = stage_dir / "manifest.json"
+    cfg = CatalogWorkflowConfig(
+        catalog=CatalogSourceConfig(
+            source="SYNTH_FL16Y",
+            output_dir=out_dir,
+            run_name="",
+            manifest_path=manifest_file,
+        ),
+        plotting=CatalogPlotConfig(dpi=72),
+    )
+    calls, loader = _make_counting_loader()
+
+    res = run_catalog_pipeline(cfg, loader_fn=loader)
+    assert res.run_dir == out_dir
+    assert res.manifest_path == manifest_file
+    assert manifest_file.is_file()
+    assert (out_dir / "cutflow.json").is_file()
+    assert (out_dir / "plots" / "01_cutflow.png").is_file()
+
+    manifest = Manifest.load(manifest_file, workspace=stage_dir, require_ready=True)
+    assert manifest.products["cutflow_json"] == "outputs/cutflow.json"
+    assert manifest.products["plot_cutflow"] == "outputs/plots/01_cutflow.png"
+
+    # Idempotent rerun and standalone plot both reuse top-level manifest
+    res2 = run_catalog_pipeline(cfg, loader_fn=loader)
+    assert len(calls) == 1
+    assert all(s == "reused" for s in res2.step_statuses.values())
+    plot_res = run_catalog_plots(cfg)
+    assert plot_res.step_statuses == {"plot_diagnostics": "reused"}

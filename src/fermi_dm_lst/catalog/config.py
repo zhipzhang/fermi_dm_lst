@@ -52,20 +52,34 @@ def _check_choice(val: Any, allowed: frozenset[str], name: str) -> str:
     return val.strip()
 
 
+def _parse_optional_path(val: Any) -> Path | None:
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ValueError(f"catalog.manifest_path must be a string path, got {val!r}.")
+    cleaned = val.strip()
+    return Path(cleaned).expanduser().resolve() if cleaned else None
+
+
 @dataclass(frozen=True)
 class CatalogSourceConfig:
     """Catalog source identifier and output location."""
 
     source: str = "FL16Y"
     output_dir: Path = Path("./outputs")
-    run_name: str = "fl16y_dm_highlat"
+    run_name: str = ""
+    manifest_path: Path | None = None
 
     def validate(self) -> None:
         if not isinstance(self.source, str) or not self.source.strip():
             raise ValueError("catalog.source must be a non-empty string.")
-        if not isinstance(self.run_name, str) or not _SAFE_RUN_NAME_RE.match(self.run_name.strip()):
+        if not isinstance(self.run_name, str):
+            raise ValueError(f"catalog.run_name must be a string, got {self.run_name!r}.")
+        cleaned = self.run_name.strip()
+        if cleaned and not _SAFE_RUN_NAME_RE.match(cleaned):
             raise ValueError(
-                f"catalog.run_name {self.run_name!r} must match {_SAFE_RUN_NAME_RE.pattern!r}."
+                f"catalog.run_name {self.run_name!r} must be empty or match "
+                f"{_SAFE_RUN_NAME_RE.pattern!r}."
             )
 
 
@@ -271,7 +285,20 @@ class CatalogWorkflowConfig:
 
     @property
     def run_dir(self) -> Path:
-        return self.catalog.output_dir / "catalog" / self.catalog.run_name
+        cleaned = self.catalog.run_name.strip()
+        if cleaned:
+            return self.catalog.output_dir / "catalog" / cleaned
+        return self.catalog.output_dir
+
+    @property
+    def manifest_path(self) -> Path:
+        if self.catalog.manifest_path is not None:
+            return self.catalog.manifest_path
+        return self.run_dir / "manifest.json"
+
+    @property
+    def workspace_dir(self) -> Path:
+        return self.manifest_path.parent
 
     def validate(self) -> None:
         for sub in (
@@ -331,7 +358,10 @@ def load_catalog_config(path: str | Path) -> CatalogWorkflowConfig:
             raw.get("catalog") or {},
             CatalogSourceConfig,
             "catalog",
-            converters={"output_dir": lambda v: Path(v).expanduser().resolve()},
+            converters={
+                "output_dir": lambda v: Path(v).expanduser().resolve(),
+                "manifest_path": _parse_optional_path,
+            },
         ),
         spatial=_load_section(
             sel.get("spatial") or {},
@@ -363,6 +393,7 @@ def apply_catalog_cli_overrides(
     source: str | None = None,
     output_dir: str | Path | None = None,
     run_name: str | None = None,
+    manifest_path: str | Path | None = None,
     no_plot: bool = False,
 ) -> CatalogWorkflowConfig:
     """Return a validated copy of ``config`` with CLI overrides applied."""
@@ -373,6 +404,12 @@ def apply_catalog_cli_overrides(
         cat_cfg = replace(cat_cfg, output_dir=Path(output_dir).expanduser().resolve())
     if run_name is not None:
         cat_cfg = replace(cat_cfg, run_name=run_name.strip())
+    if manifest_path is not None:
+        raw_mp = str(manifest_path).strip()
+        cat_cfg = replace(
+            cat_cfg,
+            manifest_path=Path(raw_mp).expanduser().resolve() if raw_mp else None,
+        )
     plot_cfg = replace(config.plotting, enabled=False) if no_plot else config.plotting
     updated = replace(config, catalog=cat_cfg, plotting=plot_cfg)
     updated.validate()

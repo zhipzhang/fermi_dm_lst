@@ -4,10 +4,12 @@
 [catalog]
 # fermipy catalog name ("FL16Y", "4FGL-DR4", ...) or local FITS path
 source = "FL16Y"
-# Root output directory (<output_dir>/catalog/<run_name>/)
+# Output directory (<output_dir>/catalog/<run_name>/ when run_name is set; <output_dir>/ when "")
 output_dir = "./outputs"
-# Output subdirectory / run identifier
+# Optional subdirectory / run identifier (set "" to write directly into output_dir)
 run_name = "fl16y_dm_highlat"
+# Optional trackyou manifest path (default: <run_dir>/manifest.json; e.g. "./manifest.json")
+manifest_path = ""
 
 [selection.spatial]
 # `GLAT` [deg]: minimum |GLAT| to avoid Galactic plane diffuse background
