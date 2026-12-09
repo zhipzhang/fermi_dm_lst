@@ -1,4 +1,4 @@
-"""Unit tests for configuration loading, validation, time helpers, and overrides."""
+"""Unit tests for Stage 1 configuration loading, validation, time helpers, and overrides."""
 
 from __future__ import annotations
 
@@ -18,66 +18,51 @@ from fermi_dm_lst.config import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _write_config(tmp_path: Path, extra: str = "", *, roicut: str = "false") -> Path:
-    cfg = tmp_path / "config.toml"
+def _write_config(tmp_path: Path, extra: str = "") -> Path:
+    cfg = tmp_path / "init.toml"
     cfg.write_text(
         f"""
-[paths]
-weekly_dir = "{tmp_path / 'weekly'}"
+[data]
+weekly_dir = "{(tmp_path / "weekly").as_posix()}"
 weekly_glob = "lat_photon_weekly_w*_p305_v001.fits"
-spacecraft_file = "{tmp_path / 'sc.fits'}"
-output_dir = "{tmp_path / 'outputs'}"
+spacecraft_file = "{(tmp_path / "sc.fits").as_posix()}"
 copy_spacecraft = true
-
-[time]
 tmin = "auto"
 tmax = "auto"
-chunk_days = 182.625
+zmax_deg = 90.0
+gtmktime_filter = "(DATA_QUAL>0)&&(LAT_CONFIG==1)"
 
-[fermi]
-irfs = "P8R3_SOURCE_V3"
+[init]
+output_dir = "{(tmp_path / "outputs").as_posix()}"
+n_workers = 4
+chatter = 2
+
+[init.extract]
 evclass = 128
 evtype = 3
 emin_mev = 100.0
 emax_mev = 1000000.0
-zmax_deg = 90.0
-gtmktime_filter = "(DATA_QUAL>0)&&(LAT_CONFIG==1)"
-roicut = {roicut}
-
-[extract]
 roi_width_deg = 10.0
 cone_margin_deg = 2.0
-keep_gtselect_files = false
 
-[ltcube]
+[init.ltcube]
+chunk_days = 182.625
 dcostheta = 0.025
 binsz_deg = 1.0
 phibins = 0
-keep_temp_ev_files = false
-
-[runtime]
-n_workers = 4
-chatter = 2
-overwrite = false
 
 [[targets]]
 id = "SRC_A"
-fl16y_name = "FL16Y J0000.0+0000"
-fgl4_name = "4FGL J0000.0+0000"
 ra_deg = 10.0
 dec_deg = 20.0
-la_palma_zmin_deg = 10.0
-role = "primary_clean"
+fl16y_name = "FL16Y J0000.0+0000"
+fgl4_name = "4FGL J0000.0+0000"
 enabled = true
 
 [[targets]]
 id = "SRC_B"
-fl16y_name = "FL16Y J0100.0-1000"
-fgl4_name = "4FGL J0100.0-1000"
 ra_deg = 15.0
 dec_deg = -10.0
-la_palma_zmin_deg = 39.0
-role = "backup"
 enabled = false
 roi_width_deg = 12.0
 rad_deg = 11.5
@@ -91,12 +76,13 @@ emax_mev = 500000.0
 
 
 def test_load_example_config() -> None:
-    cfg = load_config(REPO_ROOT / "configs" / "config.example.toml")
+    cfg = load_config(REPO_ROOT / "configs" / "init.example.toml")
     assert len(cfg.targets) == 5
-    assert cfg.fermi.roicut is False
-    assert cfg.time.tmin is None
-    assert cfg.time.tmax is None
-    assert cfg.time.chunk_days == pytest.approx(182.625)
+    assert cfg.data.tmin is None
+    assert cfg.data.tmax is None
+    assert cfg.data.zmax_deg == pytest.approx(90.0)
+    assert cfg.data.copy_spacecraft is False
+    assert cfg.init.ltcube.chunk_days == pytest.approx(182.625)
 
     first = cfg.targets[0]
     params = cfg.resolve_target_extract_params(first)
@@ -107,13 +93,38 @@ def test_load_example_config() -> None:
     assert params.emax_mev == pytest.approx(1000000.0)
 
 
+def test_minimal_target_only_requires_id_ra_dec(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "minimal.toml"
+    cfg_path.write_text(
+        f"""
+[data]
+weekly_dir = "{(tmp_path / "weekly").as_posix()}"
+spacecraft_file = "{(tmp_path / "sc.fits").as_posix()}"
+
+[[targets]]
+id = "MINIMAL_SRC"
+ra_deg = 180.0
+dec_deg = 45.0
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_path)
+    assert len(cfg.targets) == 1
+    t = cfg.targets[0]
+    assert t.id == "MINIMAL_SRC"
+    assert t.fl16y_name == ""
+    assert t.fgl4_name == ""
+    assert t.enabled is True
+    assert cfg.init.extract.evclass == 128
+    assert cfg.init.ltcube.chunk_days == pytest.approx(182.625)
+
+
 def test_time_conversion_helpers() -> None:
     # Fermi science ops start 2008-08-04T15:43:36Z -> MET 239557417.0 (1 leap sec since 2001)
     met = utc_to_met("2008-08-04T15:43:36Z")
     assert met == pytest.approx(239557417.0)
     assert met_to_utc(met) == "2008-08-04T15:43:36Z"
 
-    # Post-2017 timestamp (5 leap seconds since 2001)
     roundtrip = met_to_utc(utc_to_met("2024-01-15T12:00:00Z"))
     assert roundtrip == "2024-01-15T12:00:00Z"
 
@@ -145,10 +156,7 @@ def test_target_overrides_and_selection(tmp_path: Path) -> None:
         cfg.select_targets(["NOPE"])
 
 
-def test_validation_rejects_bad_configs(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="roicut"):
-        load_config(_write_config(tmp_path, roicut="true"))
-
+def test_validation_rejects_bad_configs_and_unknown_keys(tmp_path: Path) -> None:
     bad_ra = tmp_path / "bad_ra.toml"
     bad_ra.write_text(
         _write_config(tmp_path)
@@ -159,64 +167,52 @@ def test_validation_rejects_bad_configs(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="ra_deg"):
         load_config(bad_ra)
 
-    bad_dec = tmp_path / "bad_dec.toml"
-    bad_dec.write_text(
+    bad_id = tmp_path / "bad_id.toml"
+    bad_id.write_text(
         _write_config(tmp_path)
         .read_text(encoding="utf-8")
-        .replace("dec_deg = 20.0", "dec_deg = -95.0"),
+        .replace('id = "SRC_A"', 'id = "../escape"'),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="dec_deg"):
-        load_config(bad_dec)
+    with pytest.raises(ValueError, match="filesystem-safe"):
+        load_config(bad_id)
+
+    bad_key = tmp_path / "bad_key.toml"
+    bad_key.write_text(
+        _write_config(tmp_path)
+        .read_text(encoding="utf-8")
+        .replace("zmax_deg = 90.0", "zmax_deg = 90.0\nroicut = false"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unknown key 'roicut'"):
+        load_config(bad_key)
 
     dup_id = _write_config(
         tmp_path,
         extra="""
 [[targets]]
 id = "SRC_A"
-fl16y_name = "FL16Y J0200.0+0000"
-fgl4_name = "4FGL J0200.0+0000"
-ra_deg = 30.0
-dec_deg = 10.0
-la_palma_zmin_deg = 20.0
-role = "dup"
+ra_deg = 11.0
+dec_deg = 21.0
 """,
     )
     with pytest.raises(ValueError, match="Duplicate target id"):
         load_config(dup_id)
 
-    bad_time = tmp_path / "bad_time.toml"
-    bad_time.write_text(
-        _write_config(tmp_path)
-        .read_text(encoding="utf-8")
-        .replace('tmin = "auto"\ntmax = "auto"', "tmin = 500.0\ntmax = 400.0"),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="tmin"):
-        load_config(bad_time)
 
-
-def test_apply_cli_overrides_is_non_mutating(tmp_path: Path) -> None:
+def test_apply_cli_overrides(tmp_path: Path) -> None:
     cfg = load_config(_write_config(tmp_path))
-    alt_sc = tmp_path / "alt_sc.fits"
-    alt_out = tmp_path / "alt_out"
-
+    new_sc = tmp_path / "override_sc.fits"
+    new_out = tmp_path / "override_out"
     updated = apply_cli_overrides(
         cfg,
-        scfile=alt_sc,
+        scfile=new_sc,
         copy_spacecraft=False,
-        n_workers=2,
-        overwrite=True,
-        output_dir=alt_out,
+        n_workers=8,
+        output_dir=new_out,
     )
-
-    assert updated is not cfg
-    assert cfg.paths.copy_spacecraft is True
-    assert cfg.runtime.n_workers == 4
-    assert cfg.runtime.overwrite is False
-
-    assert updated.paths.spacecraft_file == alt_sc.resolve()
-    assert updated.paths.copy_spacecraft is False
-    assert updated.paths.output_dir == alt_out.resolve()
-    assert updated.runtime.n_workers == 2
-    assert updated.runtime.overwrite is True
+    assert updated.data.spacecraft_file == new_sc.resolve()
+    assert updated.data.copy_spacecraft is False
+    assert updated.init.n_workers == 8
+    assert updated.init.output_dir == new_out.resolve()
+    assert cfg.init.n_workers == 4

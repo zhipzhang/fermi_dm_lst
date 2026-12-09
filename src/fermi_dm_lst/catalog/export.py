@@ -173,7 +173,6 @@ def render_stage1_targets_toml(
         fl16y_name = src_name
         fgl4_name = src_name if "4FGL" in src_name.upper() else (assoc_4fgl or src_name)
         dm_cls = str(rec.get("dm_class") or "none")
-        role = "catalog_class_a_hard" if dm_cls == "A" else "catalog_class_b_high_ecut"
 
         notes = [f"Class {dm_cls}"]
         for key, fmt in (
@@ -186,21 +185,17 @@ def render_stage1_targets_toml(
             if rec.get(key) is not None:
                 notes.append(fmt.format(rec[key]))
 
+        if rec.get("la_palma_zmin_deg") is not None:
+            notes.append(f"zmin={float(rec['la_palma_zmin_deg']):.1f}deg")
+
         lines.extend(
             [
                 "[[targets]]",
                 f"id = {json.dumps(target_id)}",
-                f"fl16y_name = {json.dumps(fl16y_name)}",
-                f"fgl4_name = {json.dumps(fgl4_name)}",
                 f"ra_deg = {float(rec.get('RAJ2000') or 0.0):.4f}",
                 f"dec_deg = {float(rec.get('DEJ2000') or 0.0):.4f}",
-            ]
-        )
-        if rec.get("la_palma_zmin_deg") is not None:
-            lines.append(f"la_palma_zmin_deg = {float(rec['la_palma_zmin_deg']):.2f}")
-        lines.extend(
-            [
-                f"role = {json.dumps(role)}",
+                f"fl16y_name = {json.dumps(fl16y_name)}",
+                f"fgl4_name = {json.dumps(fgl4_name)}",
                 f"notes = {json.dumps('; '.join(notes))}",
                 "enabled = true",
                 "",

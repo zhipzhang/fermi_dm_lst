@@ -546,18 +546,13 @@ def test_render_stage1_targets_toml_validates_with_stage1_loader(tmp_path: Path)
 
     # Combine with minimal Stage 1 header and validate via Stage 1 load_config()
     stage1_toml = (
-        "[paths]\n"
+        "[data]\n"
         'weekly_dir = "/tmp/weekly"\n'
         'weekly_glob = "lat_*.fits"\n'
         'spacecraft_file = "/tmp/sc.fits"\n'
+        "[init]\n"
         'output_dir = "/tmp/out"\n'
-        '[time]\ntmin = "auto"\ntmax = "auto"\nchunk_days = 182.625\n'
-        '[fermi]\nirfs = "P8R3_SOURCE_V3"\nevclass = 128\nevtype = 3\n'
-        "emin_mev = 100.0\nemax_mev = 1000000.0\nzmax_deg = 90.0\n"
-        'gtmktime_filter = "(DATA_QUAL>0)&&(LAT_CONFIG==1)"\nroicut = false\n'
-        "[extract]\nroi_width_deg = 10.0\ncone_margin_deg = 2.0\n"
-        "[ltcube]\ndcostheta = 0.025\nbinsz_deg = 1.0\nphibins = 0\n"
-        "[runtime]\nn_workers = 1\nchatter = 2\noverwrite = false\n\n" + snippet
+        "n_workers = 1\n\n" + snippet
     )
     cfg_file = tmp_path / "stage1_generated.toml"
     cfg_file.write_text(stage1_toml, encoding="utf-8")
