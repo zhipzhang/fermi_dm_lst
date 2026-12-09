@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Sequence
 
 from . import __version__
+from .catalog.cli import register_catalog_subparser
 from .init.cli import register_init_subcommands
 from .lat.cli import register_lat_subparser
 
@@ -32,6 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(dest="command", metavar="<stage>")
+
+    register_catalog_subparser(subparsers)
 
     init_parser = subparsers.add_parser(
         "init",

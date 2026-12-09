@@ -1,0 +1,91 @@
+# Active Stage 0 configuration for `fermi-dm-lst catalog`.
+# Every parameter is annotated with its related 4FGL / FL16Y FITS catalog column(s).
+
+[catalog]
+# fermipy catalog name ("FL16Y", "4FGL-DR4", ...) or local FITS path
+source = "FL16Y"
+# Root output directory (<output_dir>/catalog/<run_name>/)
+output_dir = "./outputs"
+# Output subdirectory / run identifier
+run_name = "fl16y_dm_highlat"
+
+[selection.spatial]
+# `GLAT` [deg]: minimum |GLAT| to avoid Galactic plane diffuse background
+min_abs_glat_deg = 10.0
+# `Extended_Source_Name`: exclude cataloged extended sources (require == "")
+exclude_extended = true
+# `Flags`: "zero" (Flags == 0) | "exclude_bits" | "ignore"
+flags_mode = "zero"
+# `Flags`: 1-based flag bit numbers rejected when flags_mode == "exclude_bits"
+exclude_flag_bits = []
+# `RAJ2000`, `DEJ2000` [deg]: min separation to nearest catalog neighbor (0.0 disables)
+min_neighbor_sep_deg = 0.0
+# `DEJ2000` [deg]: La Palma (LST-1) minimum zenith angle cut (|Dec - 28.7616| <= max)
+enable_zmin_cut = true
+max_la_palma_zmin_deg = 45.0
+
+[selection.association]
+# `ASSOC1`: require no primary multi-wavelength association (== "")
+require_no_assoc1 = true
+# `ASSOC2`: require no secondary multi-wavelength association (== "")
+require_no_assoc2 = true
+# `CLASS1`, `CLASS2`: false -> require both "" only; true -> allow "" or "unk"
+allow_unk_class = false
+# `TEVCAT_FLAG`, `ASSOC_TEV`: exclude known TeV-associated sources
+exclude_tev = true
+# `ASSOC_PROB_BAY`, `ASSOC_PROB_LR`: max allowed association probability (1.0 disables)
+max_assoc_prob = 0.2
+
+[selection.variability]
+# `Variability_Index`, `Flux_History`: "auto_chi2" (df = N_bins - 1) | "fixed"
+mode = "auto_chi2"
+# `Variability_Index`, `Flux_History`: chi^2 confidence level for mode == "auto_chi2"
+confidence_level = 0.95
+# `Variability_Index`: explicit steady ceiling used when mode == "fixed"
+max_variability_index = 30.58
+
+[selection.significance]
+# `Signif_Avg` [sigma]: average broadband detection significance (> min_signif_avg)
+min_signif_avg = 4.0
+# `Sqrt_TS_Band`: lower energy bound [GeV] for high-energy bands (10.0 -> 10-30, 30-100, 100-1000 GeV)
+he_energy_min_gev = 10.0
+# `Sqrt_TS_Band`: "sqrt_sum_ts" (combined sqrt(sum TS)) | "max_band" (max single HE band)
+he_metric = "max_band"
+# `Sqrt_TS_Band`: min high-energy significance [sigma] (0.0 disables filtering; cols still exported)
+min_he_signif = 2.0
+
+[selection.class_a]
+# `PL_Index`: hard broadband photon index (< max_pl_index)
+max_pl_index = 2.0
+# `PLEC_SigCurv` / `LP_SigCurv` [sigma]: no significant cutoff (< max_curvature_sigma)
+max_curvature_sigma = 2.0
+# Curvature column for Class A: "PLEC_SigCurv" | "LP_SigCurv" | "max_both"
+curvature_column = "PLEC_SigCurv"
+
+[selection.class_b]
+# `PLEC_SigCurv` [sigma]: cutoff hint (>= min_curvature_sigma)
+min_curvature_sigma = 2.0
+# Cutoff energy metric: "epeak" (`PLEC_EPeak`/1000) | "ecut" (derived PLEC4 E_c)
+cutoff_metric = "epeak"
+# `PLEC_EPeak` / derived `plec_ecut_gev` [GeV]: high-energy cutoff threshold (> 10 GeV)
+min_cutoff_energy_gev = 10.0
+# `PLEC_EPeak`, `Unc_PLEC_EPeak` [MeV]: test EPeak + epeak_upper_sigma * Unc > threshold (0.0 = strict)
+epeak_upper_sigma = 0.5
+# `PLEC_ExpfactorS`: require downward convex cutoff (> 0)
+require_positive_expfactor = true
+# `PL_Index`: optional broadband slope cap for Class B (99.0 disables)
+max_pl_index = 99.0
+
+[plotting]
+# Generate diagnostic plots during `fermi-dm-lst catalog run`
+enabled = true
+# Figure resolution [DPI]
+dpi = 200
+# Output format: "png" | "pdf" | "svg"
+format = "png"
+# `nuFnu_Band`, `Flux_Band`, `Unc_Flux_Band`, `Sqrt_TS_Band`: max panels in SED gallery
+max_sed_candidates = 20
+# Ranking column: "Signif_Avg" | "Flux1000" | "plec_epeak_gev" | "plec_ecut_gev"
+sed_sort_by = "Signif_Avg"
+# `CLASS1`: overlay known psr/msp & blazar reference populations in diagnostic planes
+show_known_populations = true
